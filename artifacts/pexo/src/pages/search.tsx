@@ -96,23 +96,43 @@ function ProductResultsMasonry({ items }: { items: SearchResult[] }) {
     <div className="sp-masonry">
       {cols.map((col, ci) => (
         <div key={ci} className="sp-mcol">
-          {col.items.map(({ item, r }) => (
-            <article key={item.id} className="sp-card" data-testid={`card-result-${item.kind}-${item.id}`}>
-              <Link href={item.href} className="sp-card-link">
-                <div className="sp-img sp-real" style={{ aspectRatio: "1 / " + r }}>
-                  {item.image ? (
-                    <img className="sp-real-img" src={item.image} alt={item.title} loading="lazy" />
+          {col.items.map(({ item, r }) => {
+            const hasDisc = Boolean(item.discount && item.discount > 0 && item.originalPrice);
+            return (
+              <article key={item.id} className="sp-card" data-testid={`card-result-${item.kind}-${item.id}`}>
+                <Link href={item.href} className="sp-card-link">
+                  <div className="sp-img sp-real" style={{ aspectRatio: "1 / " + r }}>
+                    {item.image ? (
+                      <img className="sp-real-img" src={item.image} alt={item.title} loading="lazy" />
+                    ) : null}
+                    {hasDisc ? (
+                      <span className="sp-disc-badge">{`-${item.discount}%`}</span>
+                    ) : null}
+                  </div>
+                  <h3>{item.title}</h3>
+                  {item.rating != null && item.rating > 0 ? (
+                    <p className="sp-rating" aria-label={`Rated ${item.rating.toFixed(1)} out of 5`}>
+                      <span className="sp-rating-star" aria-hidden="true">★</span>
+                      <span className="sp-rating-val">{item.rating.toFixed(1)}</span>
+                      {item.reviewCount != null && item.reviewCount > 0 ? (
+                        <span className="sp-rating-cnt">
+                          ({item.reviewCount >= 1000 ? `${(item.reviewCount / 1000).toFixed(1)}k` : item.reviewCount})
+                        </span>
+                      ) : null}
+                    </p>
                   ) : null}
-                </div>
-                <h3>{item.title}</h3>
-                {item.price ? (
-                  <p className="sp-price">
-                    <b>{item.price}</b>
-                  </p>
-                ) : null}
-              </Link>
-            </article>
-          ))}
+                  {item.price ? (
+                    <p className="sp-price">
+                      <b className={hasDisc ? "sp-price-now is-disc" : "sp-price-now"}>{item.price}</b>
+                      {hasDisc ? (
+                        <s className="sp-price-orig">{item.originalPrice}</s>
+                      ) : null}
+                    </p>
+                  ) : null}
+                </Link>
+              </article>
+            );
+          })}
         </div>
       ))}
     </div>

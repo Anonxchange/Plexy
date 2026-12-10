@@ -3,8 +3,10 @@ import { getExchangeRates } from "@/lib/crypto-prices";
 import type { GiftCardCartItem } from "@/hooks/use-gift-card-cart";
 import type { SavedTopup } from "@/hooks/use-topup-cart";
 
+import type { CartItem } from "@/hooks/use-shop-cart";
+
 export interface CartPendingOrder {
-  type: "giftcard" | "topup";
+  type: "giftcard" | "topup" | "shop";
   title: string;
   description: string;
   amount: number;
@@ -23,6 +25,39 @@ export function openCartCheckout(order: CartPendingOrder) {
   const url = new URL(getLocalizedCheckoutPath(), window.location.origin);
   url.searchParams.set("cartOrder", id);
   window.location.assign(url.pathname + url.search);
+}
+
+export function shopCartOrder(items: CartItem[], fromCart = true): CartPendingOrder {
+  if (!items.length) throw new Error("Your shop cart is empty.");
+  const amount = items.reduce((total, item) => {
+    const unit = Number(item.price);
+    if (!Number.isFinite(unit) || unit <= 0 || !Number.isInteger(item.quantity) || item.quantity < 1) {
+      throw new Error("Please remove and re-add shop items with invalid pricing or quantities.");
+    }
+    return total + unit * item.quantity;
+  }, 0);
+  const quantity = items.reduce((total, item) => total + item.quantity, 0);
+  const currency = (items[0]?.currency || "USD").toUpperCase();
+  return {
+    type: "shop",
+    title: items.length === 1 ? items[0].title : `${quantity} Shop Items`,
+    description: items.map((item) => `${item.quantity}x ${item.title}`).join(", "),
+    amount: Math.round(amount * 100) / 100,
+    currency: currency.toLowerCase(),
+    image: items[0].image,
+    metadata: {
+      service: "shop_order",
+      fromCart,
+      quantity,
+      items: items.map((item) => ({
+        id: item.id,
+        variantId: item.variantId,
+        title: item.title,
+        unitPrice: Number(item.price),
+        quantity: item.quantity,
+      })),
+    },
+  };
 }
 
 export async function giftCardCartOrder(items: GiftCardCartItem[]): Promise<CartPendingOrder> {

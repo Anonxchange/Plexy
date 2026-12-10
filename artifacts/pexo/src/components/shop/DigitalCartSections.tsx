@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { useGiftCardCart } from "@/hooks/use-gift-card-cart";
 import { useTopupCart } from "@/hooks/use-topup-cart";
 import { giftCardCartOrder, openCartCheckout, topupCartOrder } from "@/lib/cart-checkout";
-import { formatPrice } from "@/lib/shopify-service";
+import { formatPrice } from "@/lib/aliexpress-service";
 import { toast } from "sonner";
 
 export function DigitalCartSections() {

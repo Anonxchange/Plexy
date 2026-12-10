@@ -2,17 +2,20 @@ import { ShoppingCart, Minus, Plus, Trash2, Loader2, ExternalLink } from "@/lib/
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { useCart } from "@/hooks/use-shopify-cart";
+import { useCart } from "@/hooks/use-shop-cart";
 import { useGiftCardCart } from "@/hooks/use-gift-card-cart";
 import { useTopupCart } from "@/hooks/use-topup-cart";
 import { useState, useEffect, type ReactElement } from "react";
-import { Link } from "wouter";
+import { Link, useLocation } from "wouter";
 import { useQuery } from "@tanstack/react-query";
 import { useAuth } from "@/lib/auth-context";
 import { isSupabaseConfigured } from "@/lib/supabase";
-import { shopifyService, formatPrice } from "@/lib/shopify-service";
+import { aliexpressService, formatPrice } from "@/lib/aliexpress-service";
+import { useCurrency } from "@/lib/currency";
+import { openCartCheckout, shopCartOrder } from "@/lib/cart-checkout";
 import { useCountryPreferences } from "@/lib/country-preferences";
 import { DigitalCartSections } from "./DigitalCartSections";
+import { toast } from "sonner";
 
 interface CartRecommendedProduct {
   id: string;
@@ -40,6 +43,7 @@ export function CartSheet({
     setInternalOpen(value);
     onOpenChange?.(value);
   };
+  const [, navigate] = useLocation();
   const { user } = useAuth();
   const { items, cartId, checkoutUrl, isLoading, marketError, updateQuantity, removeItem, refreshCart } = useCart();
   const gifts = useGiftCardCart();
@@ -47,6 +51,12 @@ export function CartSheet({
   const preferences = useCountryPreferences();
   const deliveryCountry = preferences.delivery?.country;
   const supabaseConfigured = isSupabaseConfigured();
+  const money = useCurrency();
+  const formatShopMoney = (amount: string | number, currency?: string) => {
+    const num = Number(amount);
+    const code = (currency || "USD").toUpperCase();
+    return code === "USD" ? money.format(Number.isFinite(num) ? num : 0) : formatPrice(amount, code);
+  };
   const itemCount = items.reduce((n, item) => n + item.quantity, 0)
     + gifts.items.reduce((n, item) => n + item.quantity, 0) + topups.items.length;
   const shopSubtotal = items.reduce((n, item) => n + Number(item.price) * item.quantity, 0);
@@ -59,7 +69,7 @@ export function CartSheet({
     staleTime: 300_000,
     retry: false,
     queryFn: async () => {
-      const result = await shopifyService.getProducts(12);
+      const result = await aliexpressService.getProducts(12);
       const list: CartRecommendedProduct[] = [];
       for (const edge of result.products || []) {
         const node = edge?.node;
@@ -191,7 +201,7 @@ export function CartSheet({
                         </div>
                         <div className="flex items-center justify-between pt-0.5">
                           <p className="text-sm font-bold text-foreground tabular-nums">
-                            {formatPrice(Number(item.price) * item.quantity, item.currency)}
+                            {formatShopMoney(Number(item.price) * item.quantity, item.currency)}
                           </p>
                           <div className="inline-flex items-center rounded-full border border-border bg-background h-8">
                             <button
@@ -222,19 +232,34 @@ export function CartSheet({
                 <div className="space-y-3 pt-1">
                   <div className="flex justify-between text-base font-semibold text-foreground">
                     <span>Subtotal</span>
-                    <span className="tabular-nums">{formatPrice(shopSubtotal, shopCurrency)}</span>
+                    <span className="tabular-nums">{formatShopMoney(shopSubtotal, shopCurrency)}</span>
                   </div>
                   <Button
                     className="w-full h-11 rounded-full font-bold uppercase tracking-wide"
                     disabled={isLoading || !!marketError || !checkoutUrl || shopUnavailable}
                     onClick={() => {
-                      if (checkoutUrl && !isLoading && !marketError && !shopUnavailable) window.location.assign(checkoutUrl);
+                      if (checkoutUrl && !isLoading && !marketError && !shopUnavailable) {
+                        if (checkoutUrl === "/checkout") {
+                          try {
+                            const order = shopCartOrder(items);
+                            setIsOpen(false);
+                            openCartCheckout(order);
+                          } catch (err: any) {
+                            toast.error(err?.message || "Could not start checkout.");
+                          }
+                        } else if (checkoutUrl.startsWith("/")) {
+                          setIsOpen(false);
+                          navigate(checkoutUrl);
+                        } else {
+                          window.location.assign(checkoutUrl);
+                        }
+                      }
                     }}
                   >
                     Checkout shop items <ExternalLink className="ml-2 h-3.5 w-3.5" />
                   </Button>
                   <p className="text-xs text-muted-foreground text-center">
-                    Shipping and applicable taxes are calculated at Shopify checkout.
+                    Shipping and applicable taxes are calculated at checkout.
                   </p>
                 </div>
               </>
@@ -301,7 +326,7 @@ export function CartSheet({
                   </div>
                   <p className="text-sm font-normal text-foreground truncate">{product.title}</p>
                   <p className="text-sm font-bold text-foreground mt-0.5 tabular-nums">
-                    {formatPrice(product.price, product.currency)}
+                    {formatShopMoney(product.price, product.currency)}
                   </p>
                 </Link>
               ))}

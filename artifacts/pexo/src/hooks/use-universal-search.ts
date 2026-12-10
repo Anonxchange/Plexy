@@ -1,8 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { queryClient } from "@/lib/queryClient";
 import { getSupabase, isSupabaseConfigured } from "@/lib/supabase";
-import { formatPrice, shopifyService } from "@/lib/shopify-service";
+import { formatPrice, aliexpressService } from "@/lib/aliexpress-service";
+import { extractAeProductId, fetchLiveAeProduct } from "@/lib/aliexpress-catalog";
+import { useCurrency } from "@/lib/currency";
 import { useCountryPreferences } from "@/lib/country-preferences";
 import { airTile, giftTile } from "@/lib/gift-card-utils";
 import { sanitizeImageUrl } from "@/lib/sanitize";
@@ -19,9 +21,13 @@ export interface SearchResult {
   href: string;
   price?: string;
   priceValue?: number;
+  originalPrice?: string;
+  originalPriceValue?: number;
   category?: string;
   discount?: number;
   availableForSale?: boolean;
+  rating?: number;
+  reviewCount?: number;
   relevance?: number;
 }
 export interface SearchGroup {
@@ -87,16 +93,9 @@ function scoreMatch(
   return score;
 }
 
-// Escape Shopify's search grammar: user text must not become a query operator.
-function shopifySearch(query: string, mode: "AND" | "OR" = "AND") {
-  const words = (query.match(/[\p{L}\p{N}]+/gu) ?? []).slice(0, 8);
-  return words.length
-    ? words.map((word) => `(title:${word}* OR tag:${word}* OR product_type:${word}*)`).join(` ${mode} `)
-    : 'title:""';
-}
-
 export function useUniversalSearch(query: string, enabled = true) {
   const preferences = useCountryPreferences();
+  const money = useCurrency();
   const digitalCountry = preferences.digital?.country;
   const deliveryCountry = preferences.delivery?.country;
   const [debounced, setDebounced] = useState(query.trim().slice(0, 120));
@@ -256,28 +255,95 @@ export function useUniversalSearch(query: string, enabled = true) {
           kind: "product",
           label: "Physical products",
           load: async () => {
-            const strict = await shopifyService.getProducts(48, undefined, shopifySearch(debounced, "AND"));
-            let edges: any[] = strict.products ?? [];
-
-            // Broaden multi-word / zero-hit searches so partial matches in title, tags, type, or description still surface cleanly
-            if (edges.length < 4 && (words.length > 1 || edges.length === 0)) {
-              const broad = await shopifyService
-                .getProducts(48, undefined, shopifySearch(debounced, "OR"))
-                .catch(() => ({ products: [] }));
-              const seen = new Set(edges.map((e: any) => e?.node?.id).filter(Boolean));
-              for (const edge of broad.products ?? []) {
-                if (edge?.node?.id && !seen.has(edge.node.id)) {
-                  seen.add(edge.node.id);
-                  edges.push(edge);
-                }
+            const directAeId = extractAeProductId(debounced);
+            if (directAeId) {
+              const live = await fetchLiveAeProduct(directAeId, deliveryCountry, signal).catch(() => null);
+              if (live) {
+                const p = live.product;
+                const priceVal = typeof p.min_price_usd === "number" ? p.min_price_usd : undefined;
+                const compareVal =
+                  typeof p.compare_at_usd === "number" && priceVal !== undefined && p.compare_at_usd > priceVal
+                    ? p.compare_at_usd
+                    : undefined;
+                const disc =
+                  compareVal !== undefined && priceVal !== undefined
+                    ? Math.round(((compareVal - priceVal) / compareVal) * 100)
+                    : undefined;
+                return [
+                  {
+                    id: p.id,
+                    kind: "product" as const,
+                    title: p.title,
+                    subtitle: "Pexly Shop · Direct match",
+                    image: sanitizeImageUrl(p.main_image || p.images?.[0]) || undefined,
+                    href: `/shop/product/${encodeURIComponent(p.handle || p.id)}`,
+                    price: priceVal !== undefined ? formatPrice(priceVal, "USD") : undefined,
+                    priceValue: priceVal,
+                    originalPrice: compareVal !== undefined ? formatPrice(compareVal, "USD") : undefined,
+                    originalPriceValue: compareVal,
+                    discount: disc && disc > 0 ? disc : undefined,
+                    availableForSale: true,
+                    rating: typeof p.rating === "number" && p.rating > 0 ? p.rating : undefined,
+                    reviewCount: typeof p.review_count === "number" && p.review_count > 0 ? p.review_count : undefined,
+                    relevance: 2000,
+                  },
+                ];
               }
+            }
+
+            const [localRes, liveRes] = await Promise.all([
+              aliexpressService.getProducts(48, undefined, debounced),
+              debounced.length >= 2
+                ? aliexpressService.searchLiveProducts(debounced, 1, signal).catch(() => ({ products: [], hasMore: false }))
+                : Promise.resolve({ products: [], hasMore: false }),
+            ]);
+
+            const seenIds = new Set<string>();
+            const edges: any[] = [];
+            for (const item of [...(localRes.products ?? []), ...(liveRes.products ?? [])]) {
+              const itemId = item?.node?.id;
+              if (!itemId || seenIds.has(itemId)) continue;
+              seenIds.add(itemId);
+              edges.push(item);
             }
 
             return edges
               .map(({ node: p }: any) => {
                 const firstImage = p.images?.edges?.[0]?.node;
-                const minAmount = Number(p.priceRange?.minVariantPrice?.amount);
                 const variants: any[] = p.variants?.edges ?? [];
+                const rawMin = Number(p.priceRange?.minVariantPrice?.amount);
+                const variantPrices = variants
+                  .map((v) => Number(v?.node?.price?.amount))
+                  .filter((n) => Number.isFinite(n) && n > 0);
+                const minAmount =
+                  Number.isFinite(rawMin) && rawMin > 0
+                    ? rawMin
+                    : variantPrices.length > 0
+                      ? Math.min(...variantPrices)
+                      : NaN;
+                const priceCurrency =
+                  p.priceRange?.minVariantPrice?.currencyCode ||
+                  variants.find((v) => Number(v?.node?.price?.amount) > 0)?.node?.price?.currencyCode ||
+                  "USD";
+                const rawCompare = Number(p.compareAtPrice?.amount);
+                const variantCompare = variants
+                  .map((v) => Number(v?.node?.compareAtPrice?.amount))
+                  .filter((n) => Number.isFinite(n) && n > 0);
+                const compareAmount =
+                  Number.isFinite(rawCompare) && rawCompare > 0
+                    ? rawCompare
+                    : variantCompare.length > 0
+                      ? Math.max(...variantCompare)
+                      : NaN;
+                const hasCompare =
+                  Number.isFinite(minAmount) &&
+                  minAmount > 0 &&
+                  Number.isFinite(compareAmount) &&
+                  compareAmount > minAmount &&
+                  compareAmount > 0;
+                const disc = hasCompare
+                  ? Math.round(((compareAmount - minAmount) / compareAmount) * 100)
+                  : undefined;
                 const availableForSale =
                   variants.length === 0 || variants.some((v) => v?.node?.availableForSale !== false);
                 const secondary = [
@@ -294,6 +360,7 @@ export function useUniversalSearch(query: string, enabled = true) {
                   secondary,
                   availableForSale ? 30 : 0,
                 );
+                const hasValidPrice = Number.isFinite(minAmount) && minAmount > 0;
                 return {
                   id: p.id,
                   kind: "product" as const,
@@ -303,15 +370,24 @@ export function useUniversalSearch(query: string, enabled = true) {
                   imageWidth: typeof firstImage?.width === "number" ? firstImage.width : undefined,
                   imageHeight: typeof firstImage?.height === "number" ? firstImage.height : undefined,
                   href: `/shop/product/${encodeURIComponent(p.handle)}`,
-                  price: p.priceRange?.minVariantPrice
-                    ? formatPrice(p.priceRange.minVariantPrice.amount, p.priceRange.minVariantPrice.currencyCode)
+                  price: hasValidPrice ? formatPrice(String(minAmount), priceCurrency) : undefined,
+                  priceValue: hasValidPrice ? minAmount : undefined,
+                  originalPrice: hasCompare
+                    ? formatPrice(
+                        String(compareAmount),
+                        p.compareAtPrice?.currencyCode || priceCurrency,
+                      )
                     : undefined,
-                  priceValue: Number.isFinite(minAmount) ? minAmount : undefined,
+                  originalPriceValue: hasCompare ? compareAmount : undefined,
+                  discount: disc && disc > 0 ? disc : undefined,
                   category: p.productType || undefined,
                   availableForSale,
+                  rating: typeof p.rating === "number" && p.rating > 0 ? p.rating : undefined,
+                  reviewCount: typeof p.reviewCount === "number" && p.reviewCount > 0 ? p.reviewCount : undefined,
                   relevance,
                 };
               })
+              .filter((item) => item.priceValue !== undefined && item.priceValue > 0)
               .sort((a, b) => (b.relevance ?? 0) - (a.relevance ?? 0) || a.title.localeCompare(b.title))
               .slice(0, 48);
           },
@@ -343,5 +419,27 @@ export function useUniversalSearch(query: string, enabled = true) {
   });
 
   const isDebouncing = debounced !== query.trim().slice(0, 120);
-  return { ...result, groups: isDebouncing ? [] : result.data ?? [], isDebouncing, digitalCountry, deliveryCountry };
+  const localizedGroups = useMemo(() => {
+    if (isDebouncing || !result.data) return [];
+    return result.data.map((group) => {
+      if (group.kind !== "product") return group;
+      return {
+        ...group,
+        results: group.results.map((item) =>
+          typeof item.priceValue === "number"
+            ? {
+                ...item,
+                price: money.format(item.priceValue),
+                originalPrice:
+                  typeof item.originalPriceValue === "number"
+                    ? money.format(item.originalPriceValue)
+                    : item.originalPrice,
+              }
+            : item,
+        ),
+      };
+    });
+  }, [isDebouncing, result.data, money.format]);
+
+  return { ...result, groups: localizedGroups, isDebouncing, digitalCountry, deliveryCountry };
 }

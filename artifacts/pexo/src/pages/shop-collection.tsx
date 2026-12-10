@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useLocation, useParams, useSearch } from "wouter";
 import { useHead } from "@unhead/react";
 import { buildCanonicalUrl } from "@/lib/site-document";
@@ -13,19 +13,24 @@ import {
   X,
 } from "@/lib/icons";
 import {
+  aliexpressService,
   formatPrice,
+  getMarketCountry,
   MARKET_CHANGED_EVENT,
-  type ShopifyProduct,
-} from "@/lib/shopify-service";
+  type AliExpressProduct,
+} from "@/lib/aliexpress-service";
 import {
   clearShopCollectionCache,
+  enrichCatalogImages,
   fetchAllCollections,
   fetchCollectionCatalog,
   type CollectionCatalog,
   type CollectionTagTile,
-  type ShopifyCollectionSummary,
+  type ShopCollectionSummary,
 } from "@/lib/shop-collections";
+import { fetchLiveAeProduct } from "@/lib/aliexpress-catalog";
 import { ResponsivePickerModal } from "@/components/responsive-picker-modal";
+import { useCurrency } from "@/lib/currency";
 
 const PAGE_SIZE = 48;
 
@@ -86,15 +91,22 @@ const SHOP_COLLECTION_CSS = `
 .scol-page .sp-masonry .sp-img.sp-real{position:relative;overflow:hidden;border-radius:6px;background:#f3f7f6;width:100%}
 .scol-page .sp-masonry .sp-img.sp-real img.sp-real-img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
 .scol-page .sp-masonry .sp-card h3{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:15px;font-weight:600;line-height:1.35;margin:10px 0 2px;color:#0c1111}
-.scol-page .sp-masonry .sp-price{margin:0;font-size:15px;color:#464646;font-variant-numeric:tabular-nums}
-.scol-page .sp-masonry .sp-price b{font-weight:400}
+.scol-page .sp-rating{display:flex;align-items:center;gap:4px;margin:2px 0;font-size:12.5px;line-height:1.3;color:#464646;font-variant-numeric:tabular-nums}
+.scol-page .sp-rating-star{color:#f59e0b;font-size:13px;line-height:1}
+.scol-page .sp-rating-val{font-weight:600;color:#0c1111}
+.scol-page .sp-rating-cnt{color:#6b7280;font-size:12px}
+.scol-page .sp-disc-badge{position:absolute;top:6px;left:6px;z-index:2;background:#ef4444;color:#fff;font-size:10px;font-weight:700;padding:2px 6px;line-height:1}
+.scol-page .sp-masonry .sp-price{margin:2px 0 0;font-size:15px;color:#0c1111;font-variant-numeric:tabular-nums;display:flex;flex-wrap:wrap;align-items:baseline;gap:6px}
+.scol-page .sp-masonry .sp-price b{font-weight:700}
+.scol-page .sp-price-now.is-disc{color:#f59e0b;font-weight:700}
+.scol-page .sp-price-orig{color:#6b7280;font-size:12px;text-decoration:line-through;font-weight:400}
 .scol-page .sp-masonry .sp-skel{width:100%;aspect-ratio:auto;border-radius:18px;background:linear-gradient(90deg,#eef2f1,#f7f9f8,#eef2f1);background-size:200% 100%;animation:scol-pulse 1.2s linear infinite}
 @keyframes scol-pulse{to{background-position:-200% 0}}
 @media(max-width:699px){
   .scol-page .sp-masonry{width:100vw;margin-left:calc(50% - 50vw);gap:8px}
   .scol-page .sp-mcol{gap:14px}
   .scol-page .sp-masonry .sp-img.sp-real{border-radius:0}
-  .scol-page .sp-masonry .sp-card h3,.scol-page .sp-masonry .sp-price{padding:0 8px}
+  .scol-page .sp-masonry .sp-card h3,.scol-page .sp-masonry .sp-rating,.scol-page .sp-masonry .sp-price{padding:0 8px}
   .scol-page .sp-masonry .sp-card h3{margin-top:8px}
 }
 
@@ -172,7 +184,7 @@ export function ShopCollectionPage() {
   const [searchDraft, setSearchDraft] = useState(initial.q);
 
   const [catalog, setCatalog] = useState<CollectionCatalog | null>(null);
-  const [allCollections, setAllCollections] = useState<ShopifyCollectionSummary[]>([]);
+  const [allCollections, setAllCollections] = useState<ShopCollectionSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -190,7 +202,16 @@ export function ShopCollectionPage() {
   const [maxPrice, setMaxPrice] = useState<number | null>(null);
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
+  const [liveProducts, setLiveProducts] = useState<AliExpressProduct[]>([]);
+  const [liveLoading, setLiveLoading] = useState(false);
+  const [liveLoadingMore, setLiveLoadingMore] = useState(false);
+  const [liveHasMore, setLiveHasMore] = useState(false);
+  const [livePage, setLivePage] = useState(1);
+  const [liveError, setLiveError] = useState<string | null>(null);
+  const [thumbProducts, setThumbProducts] = useState<AliExpressProduct[]>([]);
+
   const colCount = useColumnCount();
+  const money = useCurrency();
 
   // Sync state if URL query params change via navigation
   useEffect(() => {
@@ -226,11 +247,61 @@ export function ShopCollectionPage() {
     let alive = true;
     setLoading(true);
     setError(null);
+    setThumbProducts([]);
 
     fetchCollectionCatalog(handle)
       .then((data) => {
         if (!alive) return;
         setCatalog(data);
+        const country = getMarketCountry();
+        const unpriced = data.products
+          .filter((p) => {
+            const minAmt = Number(p.node.priceRange?.minVariantPrice?.amount ?? 0);
+            if (Number.isFinite(minAmt) && minAmt > 0) return false;
+            return !(p.node.variants?.edges ?? []).some((v) => Number(v?.node?.price?.amount ?? 0) > 0);
+          })
+          .slice(0, 12);
+        if (unpriced.length > 0) {
+          const queue = [...unpriced];
+          const workers = Array.from({ length: Math.min(2, queue.length) }, async () => {
+            while (alive && queue.length > 0) {
+              const target = queue.shift();
+              if (!target) break;
+              try {
+                const live = await fetchLiveAeProduct(target.node.id, country);
+                const liveMin = live?.product.min_price_usd;
+                if (!alive || !live || typeof liveMin !== "number" || liveMin <= 0) continue;
+                setCatalog((prev) => {
+                  if (!prev) return prev;
+                  return {
+                    ...prev,
+                    products: prev.products.map((item) =>
+                      item.node.id !== target.node.id
+                        ? item
+                        : {
+                            ...item,
+                            node: {
+                              ...item.node,
+                              priceRange: {
+                                minVariantPrice: { amount: liveMin.toFixed(2), currencyCode: "USD" },
+                              },
+                              compareAtPrice:
+                                typeof live.product.compare_at_usd === "number" &&
+                                live.product.compare_at_usd > liveMin
+                                  ? { amount: live.product.compare_at_usd.toFixed(2), currencyCode: "USD" }
+                                  : item.node.compareAtPrice,
+                            },
+                          },
+                    ),
+                  };
+                });
+              } catch {
+                // Keep hidden if unpriced
+              }
+            }
+          });
+          void Promise.all(workers);
+        }
       })
       .catch((err: unknown) => {
         if (!alive) return;
@@ -259,8 +330,14 @@ export function ShopCollectionPage() {
     };
   }, [reloadNonce]);
 
+  const marketRef = useRef<string | undefined>(getMarketCountry());
+
   useEffect(() => {
-    const onMarketChanged = () => {
+    const onMarketChanged = (e: Event) => {
+      const nextCountry =
+        (e as CustomEvent<{ countryCode?: string }>).detail?.countryCode ?? getMarketCountry();
+      if (nextCountry && marketRef.current === nextCountry) return;
+      marketRef.current = nextCountry;
       clearShopCollectionCache();
       setReloadNonce((n) => n + 1);
     };
@@ -290,40 +367,46 @@ export function ShopCollectionPage() {
     link: [{ rel: "canonical", key: "canonical", href: canonical }],
   });
 
+  const displayCatalog = useMemo(() => {
+    if (!catalog) return null;
+    const extra = liveProducts.length > 0 ? [...liveProducts, ...thumbProducts] : thumbProducts;
+    return extra.length > 0 ? enrichCatalogImages(catalog, extra) : catalog;
+  }, [catalog, liveProducts, thumbProducts]);
+
   // Tag circles above the products: scoped to selectedType if picked, else all tags in the collection
   const tagCircles: CollectionTagTile[] = useMemo(() => {
-    if (!catalog) return [];
+    if (!displayCatalog) return [];
     if (selectedType) {
-      const matchedGroup = catalog.groups.find(
+      const matchedGroup = displayCatalog.groups.find(
         (g) => g.productType.toLocaleLowerCase() === selectedType.toLocaleLowerCase(),
       );
       if (matchedGroup) {
         return matchedGroup.tags.filter((t) => Boolean(t.tag));
       }
     }
-    return catalog.allTags;
-  }, [catalog, selectedType]);
+    return displayCatalog.allTags;
+  }, [displayCatalog, selectedType]);
 
   // Tag options inside Filters modal (scoped to draftType when selected)
   const draftTagCircles: CollectionTagTile[] = useMemo(() => {
-    if (!catalog) return [];
+    if (!displayCatalog) return [];
     if (draftType) {
-      const matchedGroup = catalog.groups.find(
+      const matchedGroup = displayCatalog.groups.find(
         (g) => g.productType.toLocaleLowerCase() === draftType.toLocaleLowerCase(),
       );
       if (matchedGroup) {
         return matchedGroup.tags.filter((t) => Boolean(t.tag));
       }
     }
-    return catalog.allTags;
-  }, [catalog, draftType]);
+    return displayCatalog.allTags;
+  }, [displayCatalog, draftType]);
 
   const allPreviewImage =
-    catalog?.collection?.image?.url ||
-    catalog?.products[0]?.node?.images?.edges?.[0]?.node?.url;
+    displayCatalog?.collection?.image?.url ||
+    displayCatalog?.products[0]?.node?.images?.edges?.[0]?.node?.url;
 
-  const filteredProducts = useMemo(() => {
-    const list = (catalog?.products ?? []).filter((p) => {
+  const baseDbProducts = useMemo(() => {
+    return (catalog?.products ?? []).filter((p) => {
       const node = p.node;
       if (selectedType) {
         const pt = (node.productType || catalog?.collection?.title || "Products").trim();
@@ -340,7 +423,117 @@ export function ShopCollectionPage() {
         const hay = `${node.title} ${node.productType} ${(node.tags || []).join(" ")}`.toLocaleLowerCase();
         if (!hay.includes(q)) return false;
       }
-      const priceVal = Number(node.priceRange?.minVariantPrice?.amount);
+      return true;
+    });
+  }, [catalog, selectedType, selectedTag, searchQuery]);
+
+  const liveFallbackQuery = useMemo(() => {
+    if (searchQuery.trim().length >= 2) return searchQuery.trim();
+    if (selectedTag.trim().length >= 2) return selectedTag.trim();
+    if (selectedType.trim().length >= 2) return selectedType.trim();
+    return collectionTitle.trim();
+  }, [searchQuery, selectedTag, selectedType, collectionTitle]);
+
+  const shouldUseLiveFallback =
+    !loading &&
+    !error &&
+    catalog !== null &&
+    baseDbProducts.length === 0 &&
+    liveFallbackQuery.length >= 2;
+
+  useEffect(() => {
+    if (!shouldUseLiveFallback) {
+      setLiveProducts([]);
+      setLiveHasMore(false);
+      setLivePage(1);
+      setLiveError(null);
+      setLiveLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setLiveLoading(true);
+    setLiveError(null);
+    setLivePage(1);
+
+    aliexpressService
+      .searchLiveProducts(liveFallbackQuery, 1, controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        setLiveProducts(res.products);
+        setLiveHasMore(res.hasMore);
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) return;
+        setLiveProducts([]);
+        setLiveHasMore(false);
+        setLiveError(err instanceof Error ? err.message : "Could not load products.");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLiveLoading(false);
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [shouldUseLiveFallback, liveFallbackQuery, reloadNonce]);
+
+  const needsThumbEnrichment = useMemo(() => {
+    if (!catalog || loading || error || shouldUseLiveFallback) return false;
+    return catalog.groups.some((g) => !g.image || g.tags.some((t) => !t.image));
+  }, [catalog, loading, error, shouldUseLiveFallback]);
+
+  useEffect(() => {
+    if (!needsThumbEnrichment || collectionTitle.trim().length < 2) return;
+    const controller = new AbortController();
+    aliexpressService
+      .searchLiveProducts(collectionTitle.trim(), 1, controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted && res.products.length > 0) {
+          setThumbProducts(res.products);
+        }
+      })
+      .catch(() => {
+        // Non-blocking thumbnail enrichment
+      });
+    return () => {
+      controller.abort();
+    };
+  }, [needsThumbEnrichment, collectionTitle, handle, reloadNonce]);
+
+  const loadMoreLive = useCallback(async () => {
+    if (liveLoadingMore || !liveHasMore || !liveFallbackQuery) return;
+    const nextPage = livePage + 1;
+    setLiveLoadingMore(true);
+    try {
+      const res = await aliexpressService.searchLiveProducts(liveFallbackQuery, nextPage);
+      setLiveProducts((prev) => {
+        const seen = new Set(prev.map((p) => p.node.id));
+        const extra = res.products.filter((p) => !seen.has(p.node.id));
+        return [...prev, ...extra];
+      });
+      setLivePage(nextPage);
+      setLiveHasMore(res.hasMore);
+    } catch {
+      // Keep already loaded items intact
+    } finally {
+      setLiveLoadingMore(false);
+    }
+  }, [liveLoadingMore, liveHasMore, liveFallbackQuery, livePage]);
+
+  const filteredProducts = useMemo(() => {
+    const source = shouldUseLiveFallback ? liveProducts : baseDbProducts;
+    const list = source.filter((p) => {
+      const node = p.node;
+      const rawAmt = Number(node.priceRange?.minVariantPrice?.amount ?? 0);
+      const variantAmt =
+        !Number.isFinite(rawAmt) || rawAmt <= 0
+          ? Number(node.variants?.edges?.find((v) => Number(v?.node?.price?.amount) > 0)?.node?.price?.amount ?? 0)
+          : rawAmt;
+      if (!Number.isFinite(variantAmt) || variantAmt <= 0) return false;
+      const priceVal = node.priceRange?.minVariantPrice?.currencyCode === "USD"
+        ? money.convert(variantAmt)
+        : variantAmt;
       if (minPrice !== null && Number.isFinite(priceVal) && priceVal < minPrice) return false;
       if (maxPrice !== null && Number.isFinite(priceVal) && priceVal > maxPrice) return false;
       return true;
@@ -363,18 +556,18 @@ export function ShopCollectionPage() {
       sorted.reverse();
     }
     return sorted;
-  }, [catalog, selectedType, selectedTag, searchQuery, minPrice, maxPrice, sort]);
+  }, [shouldUseLiveFallback, liveProducts, baseDbProducts, minPrice, maxPrice, sort, money.convert]);
 
   const visibleProducts = useMemo(
-    () => filteredProducts.slice(0, visibleCount),
-    [filteredProducts, visibleCount],
+    () => (shouldUseLiveFallback ? filteredProducts : filteredProducts.slice(0, visibleCount)),
+    [shouldUseLiveFallback, filteredProducts, visibleCount],
   );
-  const hasMore = filteredProducts.length > visibleCount;
+  const hasMore = shouldUseLiveFallback ? liveHasMore : filteredProducts.length > visibleCount;
 
   const cols = useMemo(() => {
     const out = Array.from({ length: colCount }, () => ({
       h: 0,
-      items: [] as { p: ShopifyProduct; r: number }[],
+      items: [] as { p: AliExpressProduct; r: number }[],
     }));
     for (const p of visibleProducts) {
       const r = photoRatio(p.node);
@@ -452,12 +645,15 @@ export function ShopCollectionPage() {
         const hay = `${node.title} ${node.productType} ${(node.tags || []).join(" ")}`.toLocaleLowerCase();
         if (!hay.includes(q)) return false;
       }
-      const priceVal = Number(node.priceRange?.minVariantPrice?.amount);
+      const rawVal = Number(node.priceRange?.minVariantPrice?.amount);
+      const priceVal = node.priceRange?.minVariantPrice?.currencyCode === "USD" && Number.isFinite(rawVal)
+        ? money.convert(rawVal)
+        : rawVal;
       if (dMin !== null && Number.isFinite(priceVal) && priceVal < dMin) return false;
       if (dMax !== null && Number.isFinite(priceVal) && priceVal > dMax) return false;
       return true;
     }).length;
-  }, [catalog, draftType, draftTag, searchQuery, minDraft, maxDraft]);
+  }, [catalog, draftType, draftTag, searchQuery, minDraft, maxDraft, money.convert]);
 
   const applyFilters = () => {
     let nextMin = parsePrice(minDraft);
@@ -494,7 +690,7 @@ export function ShopCollectionPage() {
   const activePriceFilters = (minPrice !== null ? 1 : 0) + (maxPrice !== null ? 1 : 0);
   const totalFilterBadge =
     (activePriceFilters > 0 ? 1 : 0) + (selectedType ? 1 : 0) + (selectedTag ? 1 : 0);
-  const productTypes = catalog?.productTypes ?? [];
+  const productTypes = displayCatalog?.productTypes ?? [];
   const hasActiveControls = Boolean(
     selectedType || selectedTag || searchQuery || activePriceFilters > 0 || sort !== "all",
   );
@@ -626,6 +822,49 @@ export function ShopCollectionPage() {
                         )}
                       </div>
                       <span className="scol-tag-txt">{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : displayCatalog && displayCatalog.groups.length > 1 ? (
+              <div aria-label="Subcategories in this collection" className="scol-tags">
+                <button
+                  type="button"
+                  onClick={() => handleSelectType("")}
+                  className={`scol-tag-btn ${selectedType === "" ? "on" : ""}`}
+                >
+                  <div className="scol-tag-img">
+                    {allPreviewImage ? (
+                      <img src={allPreviewImage} alt={`All ${collectionTitle}`} />
+                    ) : (
+                      <ShoppingBag size={22} color="#52625f" />
+                    )}
+                  </div>
+                  <span className="scol-tag-txt">All</span>
+                </button>
+
+                {displayCatalog.groups.map((grp) => {
+                  const active =
+                    selectedType.toLocaleLowerCase() === grp.productType.toLocaleLowerCase();
+                  return (
+                    <button
+                      key={grp.productType}
+                      type="button"
+                      onClick={() => handleSelectType(active ? "" : grp.productType)}
+                      className={`scol-tag-btn ${active ? "on" : ""}`}
+                    >
+                      <div className="scol-tag-img">
+                        {grp.image ? (
+                          <img
+                            src={grp.image}
+                            alt={grp.productType}
+                            loading="lazy"
+                          />
+                        ) : (
+                          <ShoppingBag size={22} color="#52625f" />
+                        )}
+                      </div>
+                      <span className="scol-tag-txt">{grp.productType}</span>
                     </button>
                   );
                 })}
@@ -991,7 +1230,7 @@ export function ShopCollectionPage() {
 
             {/* Product Masonry Grid — exact /shop cards on mobile & desktop */}
             <div className="sp-masonry">
-              {loading
+              {loading || (shouldUseLiveFallback && liveLoading)
                 ? Array.from({ length: colCount }).map((_, ci) => (
                     <div key={ci} className="sp-mcol">
                       {[1.2, 1, 1.35, 1.1].map((r, i) => (
@@ -1008,7 +1247,23 @@ export function ShopCollectionPage() {
                       {col.items.map(({ p, r }) => {
                         const node = p.node;
                         const img = node.images?.edges?.[0]?.node;
-                        const price = node.priceRange?.minVariantPrice;
+                        const minPriceObj = node.priceRange?.minVariantPrice;
+                        const rawMinNum = Number(minPriceObj?.amount ?? 0);
+                        const variantPriceObj =
+                          !Number.isFinite(rawMinNum) || rawMinNum <= 0
+                            ? node.variants?.edges?.find((v) => Number(v?.node?.price?.amount) > 0)?.node?.price
+                            : undefined;
+                        const price = variantPriceObj ?? minPriceObj;
+                        const comparePrice = node.compareAtPrice;
+                        const priceNum = Number(price?.amount ?? 0);
+                        const compareNum = Number(comparePrice?.amount ?? 0);
+                        const disc =
+                          Number.isFinite(compareNum) &&
+                          Number.isFinite(priceNum) &&
+                          priceNum > 0 &&
+                          compareNum > priceNum
+                            ? Math.round(((compareNum - priceNum) / compareNum) * 100)
+                            : null;
                         return (
                           <article key={node.id} className="sp-card">
                             <Link
@@ -1027,11 +1282,38 @@ export function ShopCollectionPage() {
                                     loading="lazy"
                                   />
                                 ) : null}
+                                {disc && disc > 0 ? (
+                                  <span className="sp-disc-badge">{`-${disc}%`}</span>
+                                ) : null}
                               </div>
                               <h3>{node.title}</h3>
-                              <p className="sp-price">
-                                <b>{price ? formatPrice(price.amount, price.currencyCode) : ""}</b>
-                              </p>
+                              {node.rating != null && node.rating > 0 ? (
+                                <p className="sp-rating" aria-label={`Rated ${node.rating.toFixed(1)} out of 5`}>
+                                  <span className="sp-rating-star" aria-hidden="true">★</span>
+                                  <span className="sp-rating-val">{node.rating.toFixed(1)}</span>
+                                  {node.reviewCount != null && node.reviewCount > 0 ? (
+                                    <span className="sp-rating-cnt">
+                                      ({node.reviewCount >= 1000 ? `${(node.reviewCount / 1000).toFixed(1)}k` : node.reviewCount})
+                                    </span>
+                                  ) : null}
+                                </p>
+                              ) : null}
+                              {price && Number.isFinite(priceNum) && priceNum > 0 ? (
+                                <p className="sp-price">
+                                  <b className={disc && disc > 0 ? "sp-price-now is-disc" : "sp-price-now"}>
+                                    {price.currencyCode === "USD"
+                                      ? money.format(priceNum)
+                                      : formatPrice(price.amount, price.currencyCode)}
+                                  </b>
+                                  {disc && disc > 0 && comparePrice ? (
+                                    <s className="sp-price-orig">
+                                      {comparePrice.currencyCode === "USD"
+                                        ? money.format(compareNum)
+                                        : formatPrice(comparePrice.amount, comparePrice.currencyCode)}
+                                    </s>
+                                  ) : null}
+                                </p>
+                              ) : null}
                             </Link>
                           </article>
                         );
@@ -1040,9 +1322,9 @@ export function ShopCollectionPage() {
                   ))}
             </div>
 
-            {error ? (
+            {error || (shouldUseLiveFallback && liveError) ? (
               <p className="sp-note">
-                {`${error} `}
+                {`${error || liveError} `}
                 <button
                   type="button"
                   onClick={() => {
@@ -1053,7 +1335,7 @@ export function ShopCollectionPage() {
                   Try again
                 </button>
               </p>
-            ) : !loading && filteredProducts.length === 0 ? (
+            ) : !loading && !(shouldUseLiveFallback && liveLoading) && filteredProducts.length === 0 ? (
               <p className="sp-note">
                 {"No products match your selection in this collection. "}
                 <button type="button" onClick={clearAllFilters}>
@@ -1062,14 +1344,21 @@ export function ShopCollectionPage() {
               </p>
             ) : null}
 
-            {!loading && hasMore ? (
+            {!loading && !(shouldUseLiveFallback && liveLoading) && hasMore ? (
               <div className="sp-more-wrap">
                 <button
                   type="button"
                   className="sp-more"
-                  onClick={() => setVisibleCount((c) => c + PAGE_SIZE)}
+                  disabled={liveLoadingMore}
+                  onClick={() => {
+                    if (shouldUseLiveFallback) {
+                      void loadMoreLive();
+                    } else {
+                      setVisibleCount((c) => c + PAGE_SIZE);
+                    }
+                  }}
                 >
-                  Load more
+                  {liveLoadingMore ? "Loading..." : "Load more"}
                 </button>
               </div>
             ) : null}

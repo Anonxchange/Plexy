@@ -19,7 +19,7 @@ import {
 import { useAuth } from "@/lib/auth-context";
 import { getSupabase } from "@/lib/supabase";
 import { toast } from "sonner";
-import type { ImportedReview } from "@/lib/shopify-service";
+import type { ImportedReview } from "@/lib/aliexpress-service";
 
 // Unified shape both DB reviews and imported (Air Reviews app metafield) reviews get mapped into,
 // so the list, average, and breakdown all treat them the same way.
@@ -53,6 +53,8 @@ function countryCodeToFlag(code?: string): string | null {
 interface ReviewSectionProps {
   productId: string;
   importedReviews?: ImportedReview[];
+  supplierRating?: number | null;
+  supplierReviewCount?: number | null;
   // When the caller already provides its own top divider/spacing (e.g. the
   // mobile Description/Reviews tab section on the product page), pass
   // `compact` to skip this component's own leading margin + separator so
@@ -211,7 +213,13 @@ function reviewMedia(r: UnifiedReview): ReviewMedia[] {
   ];
 }
 
-export function ReviewSection({ productId, importedReviews = [], compact = false }: ReviewSectionProps) {
+export function ReviewSection({
+  productId,
+  importedReviews = [],
+  supplierRating = null,
+  supplierReviewCount = null,
+  compact = false,
+}: ReviewSectionProps) {
   const { user } = useAuth();
   const [dbReviews, setDbReviews] = useState<UnifiedReview[]>([]);
   const [loading, setLoading] = useState(true);
@@ -302,7 +310,13 @@ export function ReviewSection({ productId, importedReviews = [], compact = false
           setMyReview({ id: mine.id, rating: mine.rating, comment: mine.comment });
           setMyRating(mine.rating);
           setMyComment(mine.comment || "");
+        } else {
+          setMyReview(null);
+          setMyRating(5);
+          setMyComment("");
         }
+      } else {
+        setMyReview(null);
       }
     } catch {
     } finally {
@@ -365,9 +379,7 @@ export function ReviewSection({ productId, importedReviews = [], compact = false
     images: r.images,
     videos: r.videos || [],
     countryCode: r.countryCode,
-    // `verified` here is the source's own review-verification flag (distinct
-    // from `verifyBuyer`/verifiedBuyer, which tracks purchase-matching and
-    // is unreliable in the sample data — see shopify-storefront.ts).
+    // `verified` here is the source's own review-verification flag.
     verified: Boolean((r as any).verified),
     source: "imported",
   }));
@@ -377,10 +389,9 @@ export function ReviewSection({ productId, importedReviews = [], compact = false
   );
 
   const avg = averageRating(reviews);
-  // With zero reviews there's nothing to average yet — show a neutral full
-  // rating (matching the "5.0 (0)" placeholder pattern) rather than 0.0,
-  // which would look like the product scored badly.
-  const displayAvg = reviews.length ? avg : 5;
+  const hasSupplierRating = supplierRating != null && Number.isFinite(supplierRating) && supplierRating > 0;
+  const displayAvg = reviews.length ? avg : hasSupplierRating ? Math.min(5, supplierRating!) : 5;
+  const displayCount = reviews.length > 0 ? reviews.length : hasSupplierRating ? Number(supplierReviewCount ?? 0) : 0;
   const ratingCounts = [5, 4, 3, 2, 1].map((star) => ({
     star,
     count: reviews.filter((r) => r.rating === star).length,
@@ -454,11 +465,29 @@ export function ReviewSection({ productId, importedReviews = [], compact = false
 
   async function submitReviewReport() {
     if (!reportingReview) return;
+    if (!user) {
+      toast.error("Please sign in to submit a report");
+      return;
+    }
     setIsSubmittingReport(true);
     try {
-      // Placeholder — no backend table for review reports yet.
-      // Wire this up to a `review_reports` insert (or similar) in the data pass.
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      const supabase = await getSupabase();
+      const { error } = await supabase.from("review_reports").insert({
+        review_id: reportingReview.id,
+        review_source: reportingReview.source,
+        product_id: productId,
+        reporter_user_id: user.id,
+        reason: reportReason,
+        details: reportDetails.trim() || null,
+      });
+      if (error) {
+        if ((error as any).code === "23505") {
+          toast.info("You have already reported this review.");
+          setReportingReview(null);
+          return;
+        }
+        throw error;
+      }
       toast.success("Report submitted. Our team will review this.");
       setReportingReview(null);
       setReportDetails("");
@@ -653,22 +682,24 @@ export function ReviewSection({ productId, importedReviews = [], compact = false
           <StarRating value={Math.round(displayAvg)} readonly />
         </div>
         <p className="mt-1.5 text-sm text-foreground">
-          {reviews.length} rating{reviews.length === 1 ? "" : "s"}
+          {displayCount} rating{displayCount === 1 ? "" : "s"}
         </p>
       </div>
-      <div className="flex-1 space-y-1.5">
-        {ratingCounts.map(({ star, count }) => (
-          <div key={star} className="flex items-center gap-2">
-            <span className="w-3 text-sm text-foreground">{star}</span>
-            <div className="h-2.5 flex-1 rounded-full bg-muted overflow-hidden">
-              <div
-                className="h-full rounded-full bg-foreground"
-                style={{ width: reviews.length ? `${(count / reviews.length) * 100}%` : "0%" }}
-              />
+      {reviews.length > 0 && (
+        <div className="flex-1 space-y-1.5">
+          {ratingCounts.map(({ star, count }) => (
+            <div key={star} className="flex items-center gap-2">
+              <span className="w-3 text-sm text-foreground">{star}</span>
+              <div className="h-2.5 flex-1 rounded-full bg-muted overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-foreground"
+                  style={{ width: `${(count / reviews.length) * 100}%` }}
+                />
+              </div>
             </div>
-          </div>
-        ))}
-      </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 
@@ -758,9 +789,16 @@ export function ReviewSection({ productId, importedReviews = [], compact = false
           <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
         </div>
       ) : reviews.length === 0 ? (
-        <div className="text-center py-8 text-muted-foreground">
-          <MessageSquare className="h-10 w-10 mx-auto mb-2 opacity-30" />
-          <p className="text-sm">No reviews yet. Be the first!</p>
+        <div className="space-y-4">
+          {hasSupplierRating && renderSummary()}
+          <div className="text-center py-6 text-muted-foreground">
+            <MessageSquare className="h-9 w-9 mx-auto mb-2 opacity-30" />
+            <p className="text-sm">
+              {hasSupplierRating
+                ? `Rated ${displayAvg.toFixed(1)}★ across ${displayCount} verified orders. Be the first Pexly buyer to write a review!`
+                : "No reviews yet. Be the first!"}
+            </p>
+          </div>
         </div>
       ) : (
         <>
@@ -930,27 +968,29 @@ export function ReviewSection({ productId, importedReviews = [], compact = false
           <div className="flex items-center gap-2">
             <span className="text-3xl font-bold">{displayAvg.toFixed(1)}</span>
             <StarRating value={Math.round(displayAvg)} readonly size="sm" />
-            <span className="text-sm text-muted-foreground">({reviews.length})</span>
+            <span className="text-sm text-muted-foreground">({displayCount})</span>
           </div>
 
-          <div className="space-y-1.5">
-            {ratingCounts.map(({ star, count }) => (
-              <div key={star} className="flex items-center gap-2 text-sm">
-                <span className="w-4 text-right text-muted-foreground">{star}</span>
-                <Star
-                  className="h-3.5 w-3.5 fill-[url(#pexly-review-star-gradient)] text-amber-500 drop-shadow-[0_1px_1px_rgba(180,83,9,0.3)]"
-                  strokeWidth={1.5}
-                />
-                <div className="flex-1 h-2 rounded-full bg-muted overflow-hidden">
-                  <div
-                    className="h-full bg-gradient-to-r from-amber-300 to-amber-500 rounded-full transition-all"
-                    style={{ width: reviews.length ? `${(count / reviews.length) * 100}%` : "0%" }}
+          {reviews.length > 0 && (
+            <div className="space-y-1.5">
+              {ratingCounts.map(({ star, count }) => (
+                <div key={star} className="flex items-center gap-2 text-sm">
+                  <span className="w-4 text-right text-muted-foreground">{star}</span>
+                  <Star
+                    className="h-3.5 w-3.5 fill-[url(#pexly-review-star-gradient)] text-amber-500 drop-shadow-[0_1px_1px_rgba(180,83,9,0.3)]"
+                    strokeWidth={1.5}
                   />
+                  <div className="flex-1 h-2 rounded-full bg-muted overflow-hidden">
+                    <div
+                      className="h-full bg-gradient-to-r from-amber-300 to-amber-500 rounded-full transition-all"
+                      style={{ width: `${(count / reviews.length) * 100}%` }}
+                    />
+                  </div>
+                  <span className="w-4 text-muted-foreground">{count}</span>
                 </div>
-                <span className="w-4 text-muted-foreground">{count}</span>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </div>
 
         {writeForm}
@@ -963,7 +1003,11 @@ export function ReviewSection({ productId, importedReviews = [], compact = false
         ) : reviews.length === 0 ? (
           <div className="text-center py-10 text-muted-foreground">
             <MessageSquare className="h-10 w-10 mx-auto mb-2 opacity-30" />
-            <p className="text-sm">No reviews yet. Be the first!</p>
+            <p className="text-sm">
+              {hasSupplierRating
+                ? `Rated ${displayAvg.toFixed(1)}★ across ${displayCount} verified orders. Be the first Pexly buyer to write a review!`
+                : "No reviews yet. Be the first!"}
+            </p>
           </div>
         ) : (
           <div className="space-y-4">{reviews.map((review) => renderFullCard(review))}</div>

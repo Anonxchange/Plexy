@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ShoppingCart, Package } from '@/lib/icons';
 import { sanitizeImageUrl } from "@/lib/sanitize";
+import { formatPrice } from "@/lib/aliexpress-service";
 import { CartLoadingAnimation } from "@/components/shop/CartLoadingAnimation";
 
 interface Listing {
@@ -91,13 +92,18 @@ export const ShopItemCard = ({ product, onViewDetails, onAddToCart }: ShopItemCa
           {product.title}
         </p>
 
-        {(soldLabel || product.rating) && (
-          <p className="text-[11px] text-muted-foreground flex items-center gap-1">
-            {soldLabel && <span>🔥 {soldLabel}</span>}
-            {product.rating && (
-              <span className="flex items-center gap-0.5">
-                <span className="text-foreground">★</span>
-                {product.rating.toFixed(1)}
+        {(soldLabel || (product.rating != null && product.rating > 0)) && (
+          <p className="text-[11px] text-muted-foreground flex items-center gap-1.5">
+            {soldLabel && <span>{soldLabel}</span>}
+            {product.rating != null && product.rating > 0 && (
+              <span className="inline-flex items-center gap-0.5 text-foreground font-medium">
+                <span className="text-amber-500" aria-hidden="true">★</span>
+                <span>{product.rating.toFixed(1)}</span>
+                {product.reviewCount != null && product.reviewCount > 0 && (
+                  <span className="text-muted-foreground font-normal">
+                    ({product.reviewCount >= 1000 ? `${(product.reviewCount / 1000).toFixed(1)}k` : product.reviewCount})
+                  </span>
+                )}
               </span>
             )}
           </p>
@@ -106,11 +112,11 @@ export const ShopItemCard = ({ product, onViewDetails, onAddToCart }: ShopItemCa
         <div className="flex items-center justify-between mt-auto pt-0.5">
           <div className="flex flex-col gap-0.5">
             <span className={`text-[14px] font-bold leading-none ${disc ? 'text-amber-500' : 'text-foreground'}`}>
-              {product.currency} {product.price.toLocaleString()}
+              {formatPrice(product.price, product.currency)}
             </span>
             {product.originalPrice && product.originalPrice > product.price && (
               <span className="text-[11px] text-muted-foreground line-through leading-none">
-                {product.currency} {product.originalPrice.toLocaleString()}
+                {formatPrice(product.originalPrice, product.currency)}
               </span>
             )}
           </div>

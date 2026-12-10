@@ -7,11 +7,10 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
-import { MapPin, Truck, Clock, Loader2, Package, AlertCircle, ChevronRight, RotateCcw, ShieldCheck } from '@/lib/icons';
-import { formatPrice } from "@/lib/shopify-service";
+import { MapPin, Truck, Clock, Loader2, Package, AlertCircle, ChevronRight, RotateCcw, ShieldCheck } from "@/lib/icons";
+import { formatPrice, getMarketCountry, MARKET_CHANGED_EVENT } from "@/lib/aliexpress-service";
 import { getCountryCode } from "@/lib/geo";
-import { useShippingRates } from "@/hooks/use-shipping-rates";
-import { isValidCjVid } from "@/lib/cj-vid";
+import { normalizeShippingMethodName, useAeShippingRates } from "@/hooks/use-ae-shipping-rates";
 import type { ShippingInfo } from "./shipping-types";
 
 // ─── Country list ─────────────────────────────────────────────────────────────
@@ -39,7 +38,6 @@ const ALL_COUNTRIES: { code: string; name: string }[] = [
   { code: "US", name: "United States" }, { code: "VN", name: "Vietnam" },
 ];
 
-// ─── Metafield parser ─────────────────────────────────────────────────────────
 function parseMultiValue(raw: string | undefined): string[] {
   if (!raw) return [];
   raw = raw.trim();
@@ -75,8 +73,48 @@ interface ParsedShipping {
   shipsFrom: string;
 }
 
+const SHORT_DATE_FMT = new Intl.DateTimeFormat("en-US", {
+  month: "short",
+  day: "numeric",
+});
+
+function formatDeliveryDateRange(minDays?: number | null, maxDays?: number | null, rawText?: string): string {
+  let min = typeof minDays === "number" && Number.isFinite(minDays) && minDays >= 0 ? Math.round(minDays) : null;
+  let max = typeof maxDays === "number" && Number.isFinite(maxDays) && maxDays >= 0 ? Math.round(maxDays) : null;
+
+  if (min === null && max === null && rawText) {
+    const rangeMatch = /(\d+)\s*[–\-to]+\s*(\d+)/i.exec(rawText);
+    if (rangeMatch) {
+      min = Number(rangeMatch[1]);
+      max = Number(rangeMatch[2]);
+    } else {
+      const singleMatch = /(\d+)\s*(?:business\s*)?days?/i.exec(rawText);
+      if (singleMatch) {
+        min = Number(singleMatch[1]);
+        max = min;
+      }
+    }
+  }
+
+  if (min === null && max === null) {
+    return rawText || "Varies by carrier";
+  }
+
+  const now = Date.now();
+  const start = new Date(now + (min ?? max!) * 86400_000);
+  const end = new Date(now + (max ?? min!) * 86400_000);
+  const startStr = SHORT_DATE_FMT.format(start);
+  const endStr = SHORT_DATE_FMT.format(end);
+
+  if (startStr === endStr) return startStr;
+  if (start.getMonth() === end.getMonth() && start.getFullYear() === end.getFullYear()) {
+    return `${startStr} – ${end.getDate()}`;
+  }
+  return `${startStr} – ${endStr}`;
+}
+
 function parseShipping(shipping: ShippingInfo | undefined): ParsedShipping {
-  const methods = parseMultiValue(shipping?.method);
+  const methods = parseMultiValue(shipping?.method).map((m) => normalizeShippingMethodName(m));
   const processingTimes = parseMultiValue(shipping?.processingTime);
   const deliveryTimes = parseMultiValue(shipping?.deliveryTime);
   const rawFees = parseMultiValue(shipping?.fee);
@@ -97,7 +135,7 @@ function parseShipping(shipping: ShippingInfo | undefined): ParsedShipping {
         const upper = t.toUpperCase().trim();
         if (ALL_COUNTRIES.some((c) => c.code === upper)) return upper;
         const byName = ALL_COUNTRIES.find(
-          (c) => c.name.toLowerCase() === t.toLowerCase()
+          (c) => c.name.toLowerCase() === t.toLowerCase(),
         );
         return byName?.code || null;
       })
@@ -108,7 +146,7 @@ function parseShipping(shipping: ShippingInfo | undefined): ParsedShipping {
   }
 
   return {
-    methods: methods.length ? methods : ["Standard Shipping"],
+    methods: methods.length ? methods : ["Pexly Standard Shipping"],
     processingTimes,
     deliveryTimes,
     fees,
@@ -125,35 +163,74 @@ interface ShippingEstimatorProps {
   variantId: string | undefined;
   productTitle: string;
   productImage?: string;
-  cjVid?: string;
+  // AliExpress products: quotes come from the ae-shipping edge function (cached)
+  aeProductId?: string;
+  aeSkuId?: string;
+  quantity?: number;
+  /** Formats a USD amount in the visitor's currency */
+  formatMoney?: (usd: number) => string;
 }
 
 // ─── Component ────────────────────────────────────────────────────────────────
 export function ShippingEstimator({
   shipping,
   currency,
-  cjVid,
+  aeProductId,
+  aeSkuId,
+  quantity = 1,
+  formatMoney,
 }: ShippingEstimatorProps) {
+  const isAe = !!aeProductId;
   const parsed = useMemo(() => parseShipping(shipping), [shipping]);
-  const availableCountries = ALL_COUNTRIES.filter((c) =>
-    parsed.availableCountryCodes.includes(c.code)
+  const availableCountries = useMemo(
+    () => ALL_COUNTRIES.filter((c) => parsed.availableCountryCodes.includes(c.code)),
+    [parsed.availableCountryCodes],
   );
 
-  const [selectedCountry, setSelectedCountry] = useState<string>("");
+  const [selectedCountry, setSelectedCountry] = useState<string>(() => {
+    const saved = getMarketCountry();
+    if (saved && ALL_COUNTRIES.some((c) => c.code === saved)) return saved;
+    return "";
+  });
   const [selectedMethodIdx, setSelectedMethodIdx] = useState(0);
   const [shippingExpanded, setShippingExpanded] = useState(false);
+  const [securityExpanded, setSecurityExpanded] = useState(false);
   const [refundOpen, setRefundOpen] = useState(false);
 
-  const { rates, isLoading: isLoadingRates, error: ratesError, calculate, reset } = useShippingRates();
+  const aeRates = useAeShippingRates();
+  const { rates, isLoading: isLoadingRates, error: ratesError, fetchRates, reset } = aeRates;
 
-  // Auto-detect user's country via IP on mount, fall back to US then first available
+  // AliExpress: re-quote when country, variant or quantity changes
   useEffect(() => {
+    if (!isAe) return;
+    if (!selectedCountry) { reset(); return; }
+    fetchRates({ productId: aeProductId!, skuId: aeSkuId, country: selectedCountry, quantity });
+  }, [isAe, aeProductId, aeSkuId, selectedCountry, quantity, fetchRates, reset]);
+
+  // Keep synced with the header shop country changer
+  useEffect(() => {
+    const onMarketChange = (e: Event) => {
+      const code = (e as CustomEvent<{ countryCode?: string }>).detail?.countryCode;
+      if (code && availableCountries.some((c) => c.code === code)) {
+        setSelectedCountry(code);
+      }
+    };
+    window.addEventListener(MARKET_CHANGED_EVENT, onMarketChange);
+    return () => window.removeEventListener(MARKET_CHANGED_EVENT, onMarketChange);
+  }, [availableCountries]);
+
+  // Auto-detect user's country via preference or IP on mount, fall back to US then first available
+  useEffect(() => {
+    const saved = getMarketCountry();
+    if (saved && availableCountries.some((c) => c.code === saved)) {
+      setSelectedCountry(saved);
+      return;
+    }
     let cancelled = false;
     async function detectCountry() {
       const code = await getCountryCode().catch(() => "");
       if (cancelled) return;
       const match = availableCountries.find((c) => c.code === code);
-      // If detected country isn't in the available list, fall back to US or first entry
       const fallback =
         availableCountries.find((c) => c.code === "US") ??
         availableCountries[0];
@@ -161,21 +238,7 @@ export function ShippingEstimator({
     }
     detectCountry();
     return () => { cancelled = true; };
-  }, []);
-
-  // Fetch live rates whenever country or cjVid changes.
-  // CJ is OPTIONAL — only called when a valid, non-empty cjVid is available.
-  // Never sends empty string, undefined, or null to the CJ freight API.
-  useEffect(() => {
-    if (!isValidCjVid(cjVid) || !selectedCountry) {
-      reset();
-      return;
-    }
-    calculate({
-      endCountryCode: selectedCountry,
-      products: [{ vid: cjVid, quantity: 1 }],
-    });
-  }, [selectedCountry, cjVid]);
+  }, [availableCountries]);
 
   // Reset method selection when live rates change
   useEffect(() => {
@@ -190,16 +253,15 @@ export function ShippingEstimator({
   const useLiveRates = rates.length > 0;
 
   const displayMethods = useLiveRates
-    ? rates.map((r) => r.logisticAftName || r.logisticName)
+    ? rates.map((r) => normalizeShippingMethodName(r.logisticAftName || r.logisticName))
     : parsed.methods;
 
   const selectedRate = useLiveRates ? rates[selectedMethodIdx] ?? rates[0] : null;
+  const activeMethodName = displayMethods[selectedMethodIdx] ?? displayMethods[0] ?? "Pexly Standard Shipping";
 
   const deliveryTime = useLiveRates && selectedRate
-    ? selectedRate.minDeliveryTime != null && selectedRate.maxDeliveryTime != null
-      ? `${selectedRate.minDeliveryTime}–${selectedRate.maxDeliveryTime} days`
-      : "Varies by carrier"
-    : parsed.deliveryTimes[selectedMethodIdx] ?? parsed.deliveryTimes[0] ?? "Calculated at checkout";
+    ? formatDeliveryDateRange(selectedRate.minDeliveryTime, selectedRate.maxDeliveryTime)
+    : formatDeliveryDateRange(null, null, parsed.deliveryTimes[selectedMethodIdx] ?? parsed.deliveryTimes[0] ?? "7–20 days");
 
   const processingTime = parsed.processingTimes[selectedMethodIdx] ?? parsed.processingTimes[0] ?? "Calculated at checkout";
 
@@ -211,64 +273,53 @@ export function ShippingEstimator({
     ? (selectedRate.logisticPriceCur || currency)
     : currency;
 
+  const isFreeShipping = Boolean((useLiveRates && selectedRate?.free) || fee === 0);
+
   const shippingCostDisplay =
     fee === null || fee === undefined
       ? "Calculated at checkout"
-      : fee === 0
-      ? "Free"
+      : isFreeShipping
+      ? "Free shipping"
+      : isAe && formatMoney
+      ? formatMoney(fee as number)
       : formatPrice(fee as number, feeCurrency);
 
   return (
     <div className="-mx-4 sm:mx-0 border-b sm:border sm:rounded-2xl border-border/70 bg-card overflow-hidden space-y-0 sm:shadow-sm">
-      {/* Section label */}
-      <div className="px-4 pt-4 pb-2">
+      {/* Pexly commitment header */}
+      <div className="px-4 pt-3.5 pb-1 flex items-center gap-2">
+        <span className="inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-extrabold leading-none bg-[#bef264] text-[#091e1c]">
+          Pexly
+        </span>
         <p className="text-sm font-bold text-emerald-600 dark:text-emerald-400">
-          Service commitment
+          Pexly commitment
         </p>
       </div>
 
-      {/* Trust & info bar */}
-      <div className="px-4 pb-2 flex flex-col gap-1.5">
-        <div className="flex items-center gap-1.5">
-          <Truck className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-          <span className="text-sm font-semibold text-foreground">
-            Est. delivery: 7–20 business days, with tracking
-          </span>
-        </div>
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pl-[1.375rem] text-xs text-muted-foreground">
-          <span className="flex items-center gap-1.5">
-            <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
-            Secure checkout via Shopify
-          </span>
-          <button
-            type="button"
-            onClick={() => setRefundOpen(true)}
-            className="flex items-center gap-1.5 hover:text-foreground underline decoration-dotted underline-offset-2"
-          >
-            <RotateCcw className="h-3.5 w-3.5 shrink-0" />
-            Easy returns &amp; refunds
-          </button>
-        </div>
-      </div>
-
-      {/* Shipping — tap to expand destination & method */}
+      {/* Shipping — comes first; tap to expand destination & method */}
       <button
         type="button"
         onClick={() => setShippingExpanded((v) => !v)}
-        className="w-full flex items-start justify-between gap-3 px-4 py-3.5 text-left hover:bg-muted/40 transition-colors"
+        className="w-full flex items-start justify-between gap-3 px-4 py-3 text-left hover:bg-muted/40 transition-colors"
       >
         <div className="flex items-start gap-3 min-w-0">
           <Truck className="h-4 w-4 mt-0.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
           <div className="min-w-0">
             {isLoadingRates ? (
               <div className="h-4 w-40 bg-muted animate-pulse rounded" />
+            ) : isFreeShipping ? (
+              <p className="text-sm font-semibold text-foreground truncate">
+                Free shipping
+              </p>
             ) : (
-              <p className="text-sm font-semibold truncate">
+              <p className="text-sm font-semibold text-foreground truncate">
                 Shipping: {shippingCostDisplay}
               </p>
             )}
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              {isLoadingRates ? "Calculating…" : "Tap to choose destination & method"}
+            <p className="mt-0.5 text-xs text-muted-foreground truncate">
+              {isLoadingRates
+                ? "Calculating…"
+                : `Delivery: ${deliveryTime} · ${activeMethodName}`}
             </p>
           </div>
         </div>
@@ -307,12 +358,12 @@ export function ShippingEstimator({
               <Loader2 className="h-4 w-4 animate-spin" />
               Fetching shipping rates…
             </div>
-          ) : ratesError && isValidCjVid(cjVid) ? (
+          ) : ratesError && isAe ? (
             <div className="flex items-center gap-2 rounded-xl bg-muted/50 px-3 py-2.5 text-xs text-muted-foreground">
               <AlertCircle className="h-3.5 w-3.5 text-destructive flex-shrink-0" />
               <span>Could not load live rates. Showing estimated data.</span>
             </div>
-          ) : !isValidCjVid(cjVid) && parsed.methods.length === 1 && parsed.methods[0] === "Standard Shipping" && !parsed.fees[0] ? (
+          ) : !isAe && parsed.methods.length === 1 && parsed.methods[0] === "Pexly Standard Shipping" && !parsed.fees[0] ? (
             <div className="flex items-center gap-2 rounded-xl bg-muted/50 px-3 py-2.5 text-xs text-muted-foreground">
               <AlertCircle className="h-3.5 w-3.5 text-muted-foreground flex-shrink-0" />
               <span>Shipping estimate not available for this product.</span>
@@ -324,19 +375,31 @@ export function ShippingEstimator({
                 Shipping method
               </label>
               <div className="flex flex-wrap gap-2">
-                {displayMethods.map((m, i) => (
-                  <button
-                    key={m}
-                    onClick={() => setSelectedMethodIdx(i)}
-                    className={`px-3 py-2 rounded-lg text-xs font-semibold border-2 transition-all ${
-                      selectedMethodIdx === i
-                        ? "bg-foreground text-background border-foreground"
-                        : "bg-background text-foreground border-border/40 hover:border-primary/50"
-                    }`}
-                  >
-                    {m}
-                  </button>
-                ))}
+                {displayMethods.map((m, i) => {
+                  const rate = useLiveRates ? rates[i] : null;
+                  const rateLabel = rate
+                    ? rate.free || rate.logisticPrice === 0
+                      ? "Free shipping"
+                      : rate.logisticPrice !== null && rate.logisticPrice !== undefined
+                      ? isAe && formatMoney
+                        ? formatMoney(rate.logisticPrice)
+                        : formatPrice(rate.logisticPrice, rate.logisticPriceCur || currency)
+                      : null
+                    : null;
+                  return (
+                    <button
+                      key={`${m}-${i}`}
+                      onClick={() => setSelectedMethodIdx(i)}
+                      className={`px-3 py-2 rounded-lg text-xs font-semibold border-2 transition-all ${
+                        selectedMethodIdx === i
+                          ? "bg-foreground text-background border-foreground"
+                          : "bg-background text-foreground border-border/40 hover:border-primary/50"
+                      }`}
+                    >
+                      {m}{rateLabel ? ` · ${rateLabel}` : ""}
+                    </button>
+                  );
+                })}
               </div>
             </div>
           ) : (
@@ -345,7 +408,9 @@ export function ShippingEstimator({
                 <Truck className="h-3.5 w-3.5" />
                 Shipping method
               </p>
-              <p className="text-sm font-semibold">{displayMethods[0]}</p>
+              <p className="text-sm font-semibold">
+                {displayMethods[0]}{isFreeShipping ? " · Free shipping" : ""}
+              </p>
             </div>
           )}
 
@@ -373,22 +438,54 @@ export function ShippingEstimator({
 
       <Separator />
 
+      {/* Refund policy */}
+      <button
+        type="button"
+        onClick={() => setRefundOpen(true)}
+        className="w-full flex items-center justify-between gap-3 px-4 py-3 text-left hover:bg-muted/40 transition-colors"
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <RotateCcw className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+          <span className="text-sm font-semibold text-foreground">
+            Refund policy
+          </span>
+        </div>
+        <ChevronRight className="h-4 w-4 text-muted-foreground shrink-0" />
+      </button>
+
+      <Separator />
+
       {/* Security & Privacy */}
-      <div className="px-4 py-3.5">
-        <div className="flex items-center gap-3">
-          <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-          <p className="text-sm">
-            <span className="font-semibold">Security &amp; Privacy</span>{" "}
-            <span className="text-muted-foreground">secure personal details</span>
-          </p>
-        </div>
-        <div className="mt-2 ml-7 space-y-1 text-xs text-muted-foreground">
-          <p>Safe payments: We do not share your personal details with third parties.</p>
-          <p>Secure personal details: We protect your privacy and keep your data safe.</p>
-        </div>
+      <div>
+        <button
+          type="button"
+          onClick={() => setSecurityExpanded((v) => !v)}
+          className="w-full flex items-center justify-between gap-3 px-4 py-3 text-left hover:bg-muted/40 transition-colors"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <p className="text-sm min-w-0 truncate">
+              <span className="font-semibold text-foreground">Security &amp; Privacy</span>{" "}
+              <span className="text-xs text-muted-foreground">
+                Safe payments · Secure personal details
+              </span>
+            </p>
+          </div>
+          <ChevronRight
+            className={`h-4 w-4 text-muted-foreground shrink-0 transition-transform ${
+              securityExpanded ? "rotate-90" : ""
+            }`}
+          />
+        </button>
+        {securityExpanded && (
+          <div className="px-4 pb-3 pl-11 space-y-1 text-xs text-muted-foreground">
+            <p>Safe payments: We do not share your personal details with third parties.</p>
+            <p>Secure personal details: We protect your privacy and keep your data safe.</p>
+          </div>
+        )}
       </div>
 
-      {/* Return & refund — bottom sheet on mobile, centered popup from sm breakpoint up */}
+      {/* Refund policy — bottom sheet on mobile, centered popup from sm breakpoint up */}
       {refundOpen && (
         <div
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50"
@@ -404,7 +501,7 @@ export function ShippingEstimator({
             <div className="flex items-center justify-between mb-3">
               <h2 id="refund-sheet-title" className="text-sm font-bold flex items-center gap-2">
                 <RotateCcw className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-                Returns &amp; refunds
+                Refund policy
               </h2>
               <button
                 type="button"

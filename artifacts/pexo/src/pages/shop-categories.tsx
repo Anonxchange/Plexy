@@ -3,13 +3,18 @@ import { Link, useLocation, useSearch } from "wouter";
 import { useHead } from "@unhead/react";
 import { buildCanonicalUrl } from "@/lib/site-document";
 import { ArrowRight, Search, ShoppingBag, X } from "@/lib/icons";
-import { MARKET_CHANGED_EVENT } from "@/lib/shopify-service";
+import {
+  aliexpressService,
+  MARKET_CHANGED_EVENT,
+  type AliExpressProduct,
+} from "@/lib/aliexpress-service";
 import {
   clearShopCollectionCache,
+  enrichCatalogImages,
   fetchAllCollections,
   fetchCollectionCatalog,
   type CollectionCatalog,
-  type ShopifyCollectionSummary,
+  type ShopCollectionSummary,
 } from "@/lib/shop-collections";
 
 const SHOP_CATEGORIES_CSS = `
@@ -77,7 +82,7 @@ function readInitialCollectionHandle(searchStr: string): string {
 export function ShopCategoriesPage() {
   const [, setLocation] = useLocation();
   const searchStr = useSearch();
-  const [collections, setCollections] = useState<ShopifyCollectionSummary[]>([]);
+  const [collections, setCollections] = useState<ShopCollectionSummary[]>([]);
   const [collectionsLoading, setCollectionsLoading] = useState(true);
   const [collectionsError, setCollectionsError] = useState<string | null>(null);
 
@@ -87,6 +92,7 @@ export function ShopCategoriesPage() {
   const [catalog, setCatalog] = useState<CollectionCatalog | null>(null);
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [thumbProducts, setThumbProducts] = useState<AliExpressProduct[]>([]);
 
   const [searchDraft, setSearchDraft] = useState("");
   const [reloadNonce, setReloadNonce] = useState(0);
@@ -105,13 +111,13 @@ export function ShopCategoriesPage() {
       {
         name: "description",
         content:
-          "Browse Shopify collections, product types, and product tags in the Pexly shop. Pay directly from your crypto wallet.",
+          "Browse collections, product types, and product tags in the Pexly shop. Pay directly from your crypto wallet.",
       },
     ],
     link: [{ rel: "canonical", key: "canonical", href: canonical }],
   });
 
-  // Load all Shopify collections dynamically
+  // Load all collections dynamically
   useEffect(() => {
     let alive = true;
     setCollectionsLoading(true);
@@ -166,6 +172,7 @@ export function ShopCategoriesPage() {
     let alive = true;
     setCatalogLoading(true);
     setCatalogError(null);
+    setThumbProducts([]);
 
     fetchCollectionCatalog(handle)
       .then((data) => {
@@ -206,12 +213,45 @@ export function ShopCategoriesPage() {
     [searchDraft, setLocation],
   );
 
+  // Non-blocking background enrichment for subcategories without synced product images
+  useEffect(() => {
+    const title = activeCollection?.title?.trim() ?? "";
+    if (catalogLoading || !catalog || title.length < 2) return;
+    const needsThumbs = catalog.groups.some(
+      (g) => !g.image || g.tags.some((t) => !t.image),
+    );
+    if (!needsThumbs) return;
+
+    const controller = new AbortController();
+    aliexpressService
+      .searchLiveProducts(title, 1, controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted && res.products.length > 0) {
+          setThumbProducts(res.products);
+        }
+      })
+      .catch(() => {
+        // Non-blocking thumbnail enrichment
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [activeCollection?.handle, activeCollection?.title, catalog, catalogLoading, reloadNonce]);
+
   const retryCollections = useCallback(() => {
     clearShopCollectionCache();
     setReloadNonce((n) => n + 1);
   }, []);
 
-  const groups = catalog?.groups ?? [];
+  const displayCatalog = useMemo(
+    () =>
+      catalog && thumbProducts.length > 0
+        ? enrichCatalogImages(catalog, thumbProducts)
+        : catalog,
+    [catalog, thumbProducts],
+  );
+  const groups = displayCatalog?.groups ?? [];
 
   return (
     <div className="export-page scat-page">

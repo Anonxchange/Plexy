@@ -6,11 +6,11 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import parse, { domToReact } from "html-react-parser";
-import { 
-  ShoppingCart, 
-  Star, 
-  Package, 
-  Store, 
+import {
+  ShoppingCart,
+  Star,
+  Package,
+  Store,
   Loader2,
   Share2,
   Heart,
@@ -19,7 +19,7 @@ import {
   Minus,
   Plus,
   ChevronRight,
-} from '@/lib/icons';
+} from "@/lib/icons";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -33,13 +33,14 @@ import {
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { getSupabase } from "@/lib/supabase";
-import { MARKET_CHANGED_EVENT, shopifyService, formatCheckoutUrl } from "@/lib/shopify-service";
-import type { ImportedReview } from "@/lib/shopify-service";
+import { getSupabase, isSupabaseConfigured } from "@/lib/supabase";
+import { MARKET_CHANGED_EVENT, aliexpressService, getMarketCountry, type ImportedReview } from "@/lib/aliexpress-service";
+import { fetchLiveAeProduct, getAeProductByHandle, getAeProductReviews, getAeRelated, isAeHandle, aeMediaItems, type AeProduct, type AeSku } from "@/lib/aliexpress-catalog";
+import { useCurrency } from "@/lib/currency";
+import { openCartCheckout, shopCartOrder } from "@/lib/cart-checkout";
 import { sanitizeProductHtml, sanitizeImageUrl, sanitizeEmbedUrl } from "@/lib/sanitize";
 import { devLog } from "@/lib/dev-logger";
-import { resolveCjVid } from "@/lib/cj-vid";
-import { useCart } from "@/hooks/use-shopify-cart";
+import { useCart } from "@/hooks/use-shop-cart";
 import { useAuth } from "@/lib/auth-context";
 import { toast } from "sonner";
 import { CartSheet } from "@/components/shop/CartSheet";
@@ -49,43 +50,19 @@ import { ShopItemCard } from "@/components/shop/ShopItemCard";
 import type { ShippingInfo } from "@/components/shop/shipping-types";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 
-/** Strip <img> tags, CJ boilerplate, and any fixed-width/nowrap styling that
- *  breaks mobile layout. CJ/Alibaba scraped description HTML frequently
- *  contains things like <table width="800"> or
- *  style="width:800px;white-space:nowrap". A single such element, anywhere
- *  inside the description, is wider than the phone screen and has nothing
- *  constraining it — so the mobile browser widens its layout viewport to
- *  fit it and zooms the ENTIRE page out to compensate (not just the
- *  description block). Stripping fixed widths/nowrap here, at the source,
- *  prevents that regardless of what markup a given listing happens to ship.
- *  This is plain string/regex sanitization — no eval, no dynamic <style> or
- *  <script> injection — so it's safe under a strict CSP. */
+/** Strip <img> tags, boilerplate labels, and any fixed-width/nowrap styling that
+ *  breaks mobile layout. */
 function stripImgTags(html: string): string {
   return html
-    // Remove all img tags
-    .replace(/<img\b[^>]*\/?>/gi, '')
-    // Remove standalone "Product Image:" label paragraphs (CJ/Alibaba boilerplate)
-    .replace(/<(p|div|span)[^>]*>\s*(?:<(?:strong|b|em|u)[^>]*>)?\s*Product\s+Image\s*:?\s*(?:<\/(?:strong|b|em|u)>)?\s*<\/\1>/gi, '')
-    // Collapse 3+ consecutive <br> tags into two
-    .replace(/(<br\s*\/?>\s*){3,}/gi, '<br /><br />')
-    // Collapse 3+ consecutive empty <p> tags into one
-    .replace(/(<p[^>]*>\s*<\/p>\s*){3,}/gi, '<p></p>')
-    // Strip HTML width/height attributes (e.g. <table width="800">, <td width="200">)
-    .replace(/\s(?:width|height)=["']?\d+(?:px)?["']?/gi, '')
-    // Strip fixed pixel width/min-width/height declarations from inline styles
-    .replace(/\b(?:min-)?(?:width|height)\s*:\s*\d+(?:px|pt)\s*;?/gi, '')
-    // Strip white-space:nowrap, which keeps long text/table rows from wrapping
-    .replace(/white-space\s*:\s*nowrap\s*;?/gi, '');
+    .replace(/<img\b[^>]*\/?>/gi, "")
+    .replace(/<(p|div|span)[^>]*>\s*(?:<(?:strong|b|em|u)[^>]*>)?\s*Product\s+Image\s*:?\s*(?:<\/(?:strong|b|em|u)>)?\s*<\/\1>/gi, "")
+    .replace(/(<br\s*\/?>\s*){3,}/gi, "<br /><br />")
+    .replace(/(<p[^>]*>\s*<\/p>\s*){3,}/gi, "<p></p>")
+    .replace(/\s(?:width|height)=["']?\d+(?:px)?["']?/gi, "")
+    .replace(/\b(?:min-)?(?:width|height)\s*:\s*\d+(?:px|pt)\s*;?/gi, "")
+    .replace(/white-space\s*:\s*nowrap\s*;?/gi, "");
 }
 
-/* ────────────────────────────────────────────────────────────────────────
- * Description / Specifications sections (Shop-app style)
- *
- * Scraped listings (CJ / AliExpress) ship specs either as an HTML <table> or
- * as plain "Label: Value" lines mixed into the description. splitSpecs()
- * pulls those out so they can render as their own collapsible
- * "Specifications" section, leaving the rest as the "Description".
- * ──────────────────────────────────────────────────────────────────────── */
 interface SpecRow {
   label: string;
   value: string;
@@ -106,8 +83,8 @@ function isSpecLine(text: string): SpecRow | null {
   const label = m[1].trim();
   const value = m[2].trim();
   if (!label || !value) return null;
-  if (/https?|www\./i.test(label)) return null; // "Note: see http://..." etc.
-  if (label.split(/\s+/).length > 6) return null; // a sentence, not a label
+  if (/https?|www\./i.test(label)) return null;
+  if (label.split(/\s+/).length > 6) return null;
   if (value.length > 300) return null;
   return { label, value };
 }
@@ -117,7 +94,6 @@ function splitSpecs(html: string): { descriptionHtml: string; specs: SpecRow[] }
 
   const specs: SpecRow[] = [];
 
-  // 1) Real tables: every row with a label cell + value cell becomes a spec.
   const doc = new DOMParser().parseFromString(html, "text/html");
   doc.body.querySelectorAll("table").forEach((table) => {
     const rows: SpecRow[] = [];
@@ -132,13 +108,11 @@ function splitSpecs(html: string): { descriptionHtml: string; specs: SpecRow[] }
       specs.push(...rows);
       table.remove();
     } else if (!(table.textContent || "").trim()) {
-      table.remove(); // empty table — would otherwise render as a blank box
+      table.remove();
     }
   });
   let working = doc.body.innerHTML;
 
-  // 2) "Label: Value" lines. Split into segments at block/line boundaries,
-  //    then treat any run of 3+ consecutive matching segments as a spec list.
   const tokens = working.split(/(<br\s*\/?>|<\/?(?:p|li|div|h[1-6]|ul|ol|tr|td|th)\b[^>]*>|\r?\n)/i);
   const segInfo: { idx: number; text: string; spec: SpecRow | null }[] = [];
   for (let i = 0; i < tokens.length; i += 2) {
@@ -158,13 +132,12 @@ function splitSpecs(html: string): { descriptionHtml: string; specs: SpecRow[] }
     run = [];
   };
   for (const seg of segInfo) {
-    if (!seg.text) continue; // blank segments don't break a run
+    if (!seg.text) continue;
     if (seg.spec) run.push(seg);
     else flush();
   }
   flush();
 
-  // Drop a leftover "SPECIFICATIONS" heading once we've extracted specs.
   if (specs.length > 0) {
     segInfo.forEach((seg) => {
       if (SPEC_HEADING_RE.test(seg.text)) removeIdx.add(seg.idx);
@@ -174,7 +147,6 @@ function splitSpecs(html: string): { descriptionHtml: string; specs: SpecRow[] }
   removeIdx.forEach((i) => { tokens[i] = ""; });
   working = tokens.join("");
 
-  // Tidy up the empty wrappers / stray breaks the removals leave behind.
   for (let pass = 0; pass < 3; pass += 1) {
     working = working.replace(/<(p|div|li|span|strong|b|em|u|ul|ol|h[1-6])\b[^>]*>(?:\s|&nbsp;|<br\s*\/?>)*<\/\1>/gi, "");
   }
@@ -183,7 +155,6 @@ function splitSpecs(html: string): { descriptionHtml: string; specs: SpecRow[] }
   return { descriptionHtml: working, specs };
 }
 
-/** Fallback for tables we could not read as label/value rows. */
 const descriptionParseOptions = {
   replace: (domNode: any) => {
     if (domNode.type === "tag" && domNode.name === "table") {
@@ -198,9 +169,6 @@ const descriptionParseOptions = {
   },
 };
 
-/** Collapses tall content to a fixed height with a transparent fade at the
- *  bottom and a "View All" / "View Less" button (AliExpress style). The
- *  button only appears when the content actually overflows. */
 function FadeCollapse({
   children,
   tall = false,
@@ -208,8 +176,6 @@ function FadeCollapse({
   children: ReactNode;
   tall?: boolean;
 }) {
-  // Static Tailwind classes only (no inline style attributes) so this works
-  // under a strict style-src CSP. max-h-56 = 224px, max-h-72 = 288px.
   const collapsedHeight = tall ? 288 : 224;
   const collapsedClass = tall ? "max-h-72" : "max-h-56";
   const innerRef = useRef<HTMLDivElement>(null);
@@ -231,9 +197,7 @@ function FadeCollapse({
 
   return (
     <div>
-      <div
-        className={`relative overflow-hidden ${collapsed ? collapsedClass : ""}`}
-      >
+      <div className={`relative overflow-hidden ${collapsed ? collapsedClass : ""}`}>
         <div ref={innerRef}>{children}</div>
         {collapsed && (
           <div
@@ -296,12 +260,11 @@ function InfoSection({
 function ProductInfoSections({ html }: { html?: string }) {
   const { descriptionHtml, specs } = useMemo(
     () => splitSpecs(sanitizeProductHtml(stripImgTags(html || ""))),
-    [html]
+    [html],
   );
   const hasDescription = useMemo(() => htmlToText(descriptionHtml).length > 0, [descriptionHtml]);
   const hasSpecs = specs.length > 0;
 
-  // Both sections are open by default; long content is trimmed by FadeCollapse.
   const [descOpen, setDescOpen] = useState(true);
   const [specsOpen, setSpecsOpen] = useState(true);
 
@@ -321,14 +284,14 @@ function ProductInfoSections({ html }: { html?: string }) {
       {hasSpecs && (
         <InfoSection title="Specifications" open={specsOpen} onToggle={() => setSpecsOpen((v) => !v)}>
           <FadeCollapse tall>
-          <dl>
-            {specs.map((row, i) => (
-              <div key={`${row.label}-${i}`} className="py-3 border-b border-border/60 last:border-b-0">
-                <dt className="text-sm text-muted-foreground">{row.label}</dt>
-                <dd className="mt-0.5 text-base text-foreground break-words">{row.value}</dd>
-              </div>
-            ))}
-          </dl>
+            <dl>
+              {specs.map((row, i) => (
+                <div key={`${row.label}-${i}`} className="py-3 border-b border-border/60 last:border-b-0">
+                  <dt className="text-sm text-muted-foreground">{row.label}</dt>
+                  <dd className="mt-0.5 text-base text-foreground break-words">{row.value}</dd>
+                </div>
+              ))}
+            </dl>
           </FadeCollapse>
         </InfoSection>
       )}
@@ -346,9 +309,9 @@ function shuffleArray<T>(items: T[]): T[] {
 }
 
 type MediaItem =
-  | { type: 'image'; url: string; altText?: string }
-  | { type: 'video'; sources: { url: string; mimeType: string }[]; previewUrl?: string }
-  | { type: 'external'; embedUrl: string; previewUrl?: string };
+  | { type: "image"; url: string; altText?: string }
+  | { type: "video"; sources: { url: string; mimeType: string }[]; previewUrl?: string }
+  | { type: "external"; embedUrl: string; previewUrl?: string };
 
 interface Listing {
   id: string;
@@ -368,8 +331,19 @@ interface Listing {
   availableForSale?: boolean;
   inventoryQuantity?: number;
   shipping?: ShippingInfo;
-  cjVid?: string;
   importedReviews?: ImportedReview[];
+  source?: "aliexpress";
+  compareAtPrice?: number;
+  originalPrice?: number;
+  soldCount?: number;
+  rating?: number;
+  reviewCount?: number;
+  aeProductId?: string;
+  aeRating?: number | null;
+  aeReviewCount?: number | null;
+  storeName?: string | null;
+  storeScore?: number | null;
+  storePositiveRate?: number | null;
 }
 
 function parseMedia(p: any): MediaItem[] | undefined {
@@ -379,14 +353,10 @@ function parseMedia(p: any): MediaItem[] | undefined {
   for (const edge of edges) {
     const node = edge?.node;
     if (!node) continue;
-    const contentType: string = node.mediaContentType || '';
-    if (contentType === 'IMAGE' && node.image?.url) {
-      items.push({ type: 'image', url: node.image.url, altText: node.image.altText ?? undefined });
-    } else if (contentType === 'VIDEO') {
-      // Shopify's Video type returns sources on the node itself, but depending on
-      // how the query was written this can also come back nested (e.g. node.video.sources)
-      // or as a single object instead of an array. Accept all of those shapes so a
-      // video isn't silently dropped just because the query result shape differs.
+    const contentType: string = node.mediaContentType || "";
+    if (contentType === "IMAGE" && node.image?.url) {
+      items.push({ type: "image", url: node.image.url, altText: node.image.altText ?? undefined });
+    } else if (contentType === "VIDEO") {
       const rawSources = node.sources ?? node.video?.sources ?? node.file?.sources;
       const sources = Array.isArray(rawSources)
         ? rawSources
@@ -394,34 +364,24 @@ function parseMedia(p: any): MediaItem[] | undefined {
           ? [rawSources]
           : [];
       if (sources.length > 0) {
-        items.push({ type: 'video', sources, previewUrl: node.previewImage?.url });
+        items.push({ type: "video", sources, previewUrl: node.previewImage?.url });
       } else {
-        // No usable source URLs came back for this video node at all — this almost
-        // always means the GraphQL query fetching this product isn't requesting
-        // `sources { url mimeType }` on VIDEO media, not a player bug.
-        devLog?.warn?.('[parseMedia] VIDEO media node has no sources — check that the product query requests `sources { url mimeType }`.', node);
+        devLog?.warn?.("[parseMedia] VIDEO media node has no sources.", node);
       }
-    } else if (contentType === 'EXTERNAL_VIDEO' && node.embeddedUrl) {
+    } else if (contentType === "EXTERNAL_VIDEO" && node.embeddedUrl) {
       const safeEmbedUrl = sanitizeEmbedUrl(node.embeddedUrl);
       if (safeEmbedUrl) {
-        items.push({ type: 'external', embedUrl: safeEmbedUrl, previewUrl: sanitizeImageUrl(node.previewImage?.url) || undefined });
+        items.push({ type: "external", embedUrl: safeEmbedUrl, previewUrl: sanitizeImageUrl(node.previewImage?.url) || undefined });
       }
     }
   }
   return items.length > 0 ? items : undefined;
 }
 
-// Gallery order: Shopify-hosted videos first, then external (YouTube/Vimeo), then images.
-// Array.sort is stable, so Shopify's own order is kept within each group.
-const mediaRank = (m: MediaItem) => (m.type === 'video' ? 0 : m.type === 'external' ? 1 : 2);
-
-// Source order inside one <video>: mp4 first (plays everywhere), then HLS (.m3u8,
-// Safari/mobile only), then anything else (e.g. the original .mov upload).
+const mediaRank = (m: MediaItem) => (m.type === "video" ? 0 : m.type === "external" ? 1 : 2);
 const sourceRank = (s: { mimeType: string }) =>
-  s.mimeType === 'video/mp4' ? 0 : /mpegurl/i.test(s.mimeType) ? 1 : 2;
+  s.mimeType === "video/mp4" ? 0 : /mpegurl/i.test(s.mimeType) ? 1 : 2;
 
-// Star-rating fill widths as complete class names (no inline style="" needed, so it
-// works under style-src-attr 'none'). 41 steps of 2.5% -> rating precision ~0.06.
 const STAR_FILL_WIDTH = [
   "w-0", "w-[2.5%]", "w-[5%]", "w-[7.5%]", "w-[10%]", "w-[12.5%]", "w-[15%]", "w-[17.5%]",
   "w-[20%]", "w-[22.5%]", "w-[25%]", "w-[27.5%]", "w-[30%]", "w-[32.5%]", "w-[35%]", "w-[37.5%]",
@@ -438,35 +398,21 @@ const starFillWidth = (rating: number) => {
 const DEFAULT_SHIPPING_INFO: ShippingInfo = {
   shipTo: "Worldwide",
   shipsFrom: "China",
-  method: "Standard Shipping",
+  method: "Pexly Standard Shipping",
   processingTime: "1–3 business days",
   deliveryTime: "7–20 business days",
   fee: "Calculated at checkout",
 };
 
-function getMetafieldValue(productData: any, keys: string[]) {
-  const metafields = Array.isArray(productData?.metafields) ? productData.metafields : [];
-  const keySet = new Set(keys);
-  const match = metafields.find((field: any) => {
-    if (!field) return false;
-    if (!keySet.has(field.key)) return false;
-    if (typeof field.value !== "string" || !field.value.trim()) return false;
-    // Skip metaobject references — their value is a Shopify GID, not the actual content.
-    // Use a plain single_line_text_field metafield instead.
-    if (field.value.startsWith("gid://shopify/") || field.type === "metaobject_reference" || field.type === "list.metaobject_reference") return false;
-    return true;
-  });
-  return match?.value?.trim();
-}
-
 function buildShippingInfo(productData: any, fallback?: Partial<ShippingInfo>): ShippingInfo {
+  const s = productData?.shipping || fallback;
   return {
-    shipTo: getMetafieldValue(productData, ["ship_to", "ships_to"]) || fallback?.shipTo || DEFAULT_SHIPPING_INFO.shipTo,
-    shipsFrom: getMetafieldValue(productData, ["ships_from", "shipping_from", "origin"]) || fallback?.shipsFrom || DEFAULT_SHIPPING_INFO.shipsFrom,
-    method: getMetafieldValue(productData, ["shipping_method", "method"]) || fallback?.method || DEFAULT_SHIPPING_INFO.method,
-    processingTime: getMetafieldValue(productData, ["processing_time", "estimate_processing_time"]) || fallback?.processingTime || DEFAULT_SHIPPING_INFO.processingTime,
-    deliveryTime: getMetafieldValue(productData, ["delivery_time", "estimated_delivery", "estimate_delivery"]) || fallback?.deliveryTime || DEFAULT_SHIPPING_INFO.deliveryTime,
-    fee: getMetafieldValue(productData, ["shipping_fee", "fee"]) || fallback?.fee || DEFAULT_SHIPPING_INFO.fee,
+    shipTo: s?.shipTo || DEFAULT_SHIPPING_INFO.shipTo,
+    shipsFrom: s?.shipsFrom || DEFAULT_SHIPPING_INFO.shipsFrom,
+    method: s?.method || DEFAULT_SHIPPING_INFO.method,
+    processingTime: s?.processingTime || DEFAULT_SHIPPING_INFO.processingTime,
+    deliveryTime: s?.deliveryTime || DEFAULT_SHIPPING_INFO.deliveryTime,
+    fee: s?.fee || DEFAULT_SHIPPING_INFO.fee,
   };
 }
 
@@ -475,6 +421,7 @@ export function ProductDetail() {
   const [, navigate] = useLocation();
   const [product, setProduct] = useState<Listing | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [isPriceLoading, setIsPriceLoading] = useState(false);
   const [marketRevision, setMarketRevision] = useState(0);
   const [selectedImage, setSelectedImage] = useState(0);
   const [reportOpen, setReportOpen] = useState(false);
@@ -485,19 +432,11 @@ export function ProductDetail() {
   const [selectedOptions, setSelectedOptions] = useState<Record<string, string>>({});
   const [relatedProducts, setRelatedProducts] = useState<Listing[]>([]);
   const [quantity, setQuantity] = useState(1);
-  // Mobile-only Description/Reviews tab switch, shown under the
-  // "You may also like" carousel (see the !isDesktopLayout block near the
-  // bottom of the JSX). Desktop keeps its own separate, always-visible
-  // description + reviews layout untouched.
-  const [mobileInfoTab, setMobileInfoTab] = useState<'description' | 'reviews'>('description');
-  // Pinned to 768px (Tailwind's `md`) to match every other desktop/mobile
-  // split already in this component (md:grid-cols-2, md:hidden, etc).
-  // Deliberately not the shared useIsMobile hook, which trips at 640px —
-  // that would misclassify 640-767px tablets as "not mobile" while the
-  // grid here is still single-column, reintroducing the original bug.
+  const [mobileInfoTab, setMobileInfoTab] = useState<"description" | "reviews">("description");
   const [isDesktopLayout, setIsDesktopLayout] = useState(
-    () => typeof window !== "undefined" && window.matchMedia("(min-width: 768px)").matches
+    () => typeof window !== "undefined" && window.matchMedia("(min-width: 768px)").matches,
   );
+
   useEffect(() => {
     const mql = window.matchMedia("(min-width: 768px)");
     const handler = () => setIsDesktopLayout(mql.matches);
@@ -505,28 +444,40 @@ export function ProductDetail() {
     mql.addEventListener("change", handler);
     return () => mql.removeEventListener("change", handler);
   }, []);
-  
+
+  const loadedRouteIdRef = useRef<string | undefined>(undefined);
+  const loadedMarketRef = useRef<string | undefined>(undefined);
+
   useEffect(() => {
-    const handleMarketChange = () => setMarketRevision(revision => revision + 1);
+    const handleMarketChange = (e: Event) => {
+      const nextCountry =
+        (e as CustomEvent<{ countryCode?: string }>).detail?.countryCode ?? getMarketCountry();
+      if (
+        loadedRouteIdRef.current === id &&
+        nextCountry &&
+        loadedMarketRef.current === nextCountry
+      ) {
+        return;
+      }
+      setMarketRevision((revision) => revision + 1);
+    };
     window.addEventListener(MARKET_CHANGED_EVENT, handleMarketChange);
     return () => window.removeEventListener(MARKET_CHANGED_EVENT, handleMarketChange);
-  }, []);
+  }, [id]);
 
-  // Store the raw Shopify product data so we don't re-fetch on add-to-cart
-  const shopifyDataRef = useRef<any>(null);
-  // Mobile Description/Reviews tabs no longer swap content — both sections
-  // stay mounted and visible, and the tabs just smooth-scroll to whichever
-  // one was tapped (reviews are always reachable by scrolling down too).
+  const productDataRef = useRef<any>(null);
+  const [aeSkus, setAeSkus] = useState<AeSku[] | null>(null);
+  const money = useCurrency();
   const mobileDescRef = useRef<HTMLDivElement>(null);
   const mobileReviewsRef = useRef<HTMLDivElement>(null);
-  
+
   const { addToCart, isLoading: isAddingToCart } = useCart();
   const { user } = useAuth();
 
   const productUrl = `https://www.pexly.app/shop/product/${encodeURIComponent(id || "")}`;
   const productTitle = product ? `${product.title} | Pexly Shop` : "Product | Pexly Shop";
   const productDescription = product?.description
-    ? product.description.replace(/<[^>]+>/g, '').trim().slice(0, 155)
+    ? product.description.replace(/<[^>]+>/g, "").trim().slice(0, 155)
     : "View this product in the Pexly shop and complete your purchase directly from your crypto wallet with global delivery.";
   const productImage = product?.images?.[0] || "";
 
@@ -547,16 +498,17 @@ export function ProductDetail() {
   });
 
   const productSchema = useMemo(
-    () => product ? createProductSchema(product, id || '') : {},
-    [product, id]
+    () => (product ? createProductSchema(product, id || "") : {}),
+    [product, id],
   );
-  useSchema(productSchema, 'product-schema');
+  useSchema(productSchema, "product-schema");
 
-  // Average rating + count derived from imported reviews, for the star
-  // display below. Defensive about shape since ImportedReview's exact
-  // fields aren't guaranteed here — falls back to a full 5-star display
-  // with no count badge when nothing usable is present.
   const ratingSummary = useMemo(() => {
+    if (product?.source === "aliexpress") {
+      const avg = Number(product.aeRating);
+      if (!Number.isFinite(avg) || avg <= 0) return null;
+      return { avg: Math.min(5, avg), count: Number(product.aeReviewCount ?? 0) };
+    }
     const reviews = product?.importedReviews;
     if (!Array.isArray(reviews) || reviews.length === 0) return null;
     const values = reviews
@@ -565,22 +517,26 @@ export function ProductDetail() {
     if (values.length === 0) return null;
     const avg = values.reduce((sum, n) => sum + n, 0) / values.length;
     return { avg: Math.min(5, Math.max(0, avg)), count: values.length };
-  }, [product?.importedReviews]);
+  }, [product?.importedReviews, product?.source, product?.aeRating, product?.aeReviewCount]);
   const displayRating = ratingSummary?.avg ?? 5;
+  const soldLabel = useMemo(() => {
+    const count = Number(product?.soldCount);
+    if (!Number.isFinite(count) || count <= 0) return null;
+    if (count >= 1000) {
+      const decimals = count >= 10000 || count % 1000 === 0 ? 0 : 1;
+      return `${(count / 1000).toFixed(decimals)}K+ sold`;
+    }
+    return `${Math.trunc(count).toLocaleString()}+ sold`;
+  }, [product?.soldCount]);
 
-  // Images pulled from the description HTML (or the media carousel as a
-  // fallback) shown in the "Product Details" showcase strip. Computed once
-  // here so it can be rendered in two different spots in the JSX below
-  // (desktop: under the main image; mobile: under the description) without
-  // duplicating the parsing logic.
   const productShowcase = useMemo(() => {
     if (!product) return null;
     const seen = new Set<string>();
     const descImages: string[] = [];
 
     const normSrc = (raw: string): string | null => {
-      if (!raw || raw.startsWith('data:') || raw.length < 8) return null;
-      const upgraded = raw.startsWith('http://') ? `https://${raw.slice('http://'.length)}` : raw;
+      if (!raw || raw.startsWith("data:") || raw.length < 8) return null;
+      const upgraded = raw.startsWith("http://") ? `https://${raw.slice("http://".length)}` : raw;
       const safe = sanitizeImageUrl(upgraded);
       return safe || null;
     };
@@ -592,7 +548,7 @@ export function ProductDetail() {
         const tag = tagMatch[0];
         const dataSrcMatch = /data-src=["']([^"']+)["']/i.exec(tag);
         const srcMatch = /\bsrc=["']([^"']+)["']/i.exec(tag);
-        const raw = dataSrcMatch?.[1] || srcMatch?.[1] || '';
+        const raw = dataSrcMatch?.[1] || srcMatch?.[1] || "";
         const src = normSrc(raw);
         if (src && !seen.has(src)) {
           seen.add(src);
@@ -603,7 +559,7 @@ export function ProductDetail() {
 
     const carouselImages: string[] = [];
     const candidates = product.media && product.media.length > 0
-      ? product.media.filter(m => m.type === 'image').map(m => (m as any).url as string)
+      ? product.media.filter((m) => m.type === "image").map((m) => (m as any).url as string)
       : product.images;
     for (const url of candidates) {
       const src = normSrc(url);
@@ -616,12 +572,10 @@ export function ProductDetail() {
     const hasDescImages = descImages.length > 0;
     const showcaseImages = hasDescImages ? descImages : carouselImages;
     if (showcaseImages.length === 0) return null;
-    const sectionLabel = hasDescImages ? 'Product Details' : 'Product Images';
+    const sectionLabel = hasDescImages ? "Product Details" : "Product Images";
     return { showcaseImages, sectionLabel };
   }, [product]);
 
-  // Renders the "Product Details" divider + flush image stack. `topMarginClass`
-  // sets the spacing above it, which differs by placement (see call sites below).
   const renderProductShowcase = (topMarginClass: string) => {
     if (!productShowcase) return null;
     const { showcaseImages, sectionLabel } = productShowcase;
@@ -639,7 +593,6 @@ export function ProductDetail() {
           <div className="h-px flex-1 bg-gradient-to-l from-transparent via-border to-transparent" />
         </div>
 
-        {/* Flush stack — zero gap between images, same on every breakpoint */}
         <div className="-mx-4 sm:mx-0 overflow-hidden rounded-none sm:rounded-2xl mt-5">
           {showcaseImages.map((url, idx) => (
             <div key={idx} className="w-full block leading-[0]">
@@ -652,14 +605,13 @@ export function ProductDetail() {
                 referrerPolicy="no-referrer"
                 onError={(e) => {
                   const wrapper = (e.currentTarget as HTMLImageElement).parentElement;
-                  if (wrapper) wrapper.style.display = 'none';
+                  if (wrapper) wrapper.style.display = "none";
                 }}
               />
             </div>
           ))}
         </div>
 
-        {/* Decorative end mark */}
         <div className="flex items-center justify-center gap-2 mt-5">
           <div className="w-8 h-px bg-border/60" />
           <div className="w-1 h-1 rounded-full bg-primary/50" />
@@ -675,20 +627,21 @@ export function ProductDetail() {
     if (id) {
       fetchProduct();
     }
-    // Cleanup: if id changes mid-fetch, the stale flag prevents state updates
-    return () => {
-      shopifyDataRef.current = null;
-    };
   }, [id, marketRevision]);
 
-  // Gallery index 0 is now usually a video — always start there for each product.
+  useEffect(() => {
+    return () => {
+      productDataRef.current = null;
+      loadedRouteIdRef.current = undefined;
+    };
+  }, [id]);
+
   useEffect(() => {
     setSelectedImage(0);
   }, [product?.id]);
 
-  // Record view in shop history for authenticated users
   useEffect(() => {
-    if (!user || !product) return;
+    if (!user || !product || !isSupabaseConfigured()) return;
     const record = async () => {
       try {
         const supabase = await getSupabase();
@@ -701,65 +654,107 @@ export function ProductDetail() {
           currency: product.currency,
         });
       } catch {
-        // silently ignore — history is non-critical
+        // non-critical
       }
     };
     record();
   }, [user?.id, product?.id]);
 
-  // Derive the selected variant from cached Shopify data + selected options
   const selectedVariant = useMemo(() => {
-    const shopifyProduct = shopifyDataRef.current;
-    if (!shopifyProduct) return null;
-
-    const variants = shopifyProduct.variants?.edges || [];
-
-    // If no options to select, return first variant
-    if (productOptions.length === 0) {
-      return variants[0]?.node || null;
+    if (aeSkus) {
+      const match =
+        aeSkus.find((s) =>
+          productOptions.every((o) => !selectedOptions[o.name] || s.options?.[o.name] === selectedOptions[o.name]),
+        ) ??
+        (productOptions.length === 0
+          ? aeSkus[0]
+          : aeSkus.find((s) => s.stock > 0 && typeof s.price_usd === "number" && s.price_usd > 0) ?? aeSkus[0]);
+      if (!match) return null;
+      const skuPrice =
+        typeof match.price_usd === "number" && Number.isFinite(match.price_usd) && match.price_usd > 0
+          ? match.price_usd
+          : typeof product?.price === "number" && Number.isFinite(product.price) && product.price > 0
+            ? product.price
+            : 0;
+      return {
+        id: match.sku_id,
+        price: { amount: String(skuPrice), currencyCode: "USD" },
+        availableForSale: match.stock > 0,
+        compareAtUsd: match.compare_at_usd,
+        image: match.image,
+      };
     }
+
+    const rawProduct = productDataRef.current;
+    if (!rawProduct) return null;
+    const variants = rawProduct.variants?.edges || [];
+    if (productOptions.length === 0) return variants[0]?.node || null;
 
     const match = variants.find((edge: any) => {
       const opts: { name: string; value: string }[] = edge.node.selectedOptions || [];
-      return opts.every(opt => {
+      return opts.every((opt) => {
         const chosen = selectedOptions[opt.name];
         return !chosen || chosen === opt.value;
       });
     });
+    return match?.node || variants[0]?.node || null;
+  }, [selectedOptions, productOptions, aeSkus, product?.price]);
 
-    return match?.node || null;
-  }, [selectedOptions, productOptions]);
+  const rawCompareAt = product?.source === "aliexpress"
+    ? ((selectedVariant as any)?.compareAtUsd ?? product.compareAtPrice ?? null)
+    : null;
+  const aeCompareAt: number | null =
+    typeof rawCompareAt === "number" && Number.isFinite(rawCompareAt) && rawCompareAt > 0
+      ? rawCompareAt
+      : null;
 
-  // Resolve cjVid safely: variant metafield → product-level fallback → variant SKU.
-  // Never passes an empty string to the shipping estimator.
-  const resolvedCjVid = useMemo(
-    () => resolveCjVid(selectedVariant, product?.cjVid),
-    [selectedVariant, product?.cjVid]
+  const relatedForDisplay = useMemo(
+    () =>
+      relatedProducts.map((r) =>
+        r.source === "aliexpress"
+          ? {
+              ...r,
+              price: money.convert(r.price),
+              originalPrice:
+                typeof r.originalPrice === "number" && r.originalPrice > 0
+                  ? money.convert(r.originalPrice)
+                  : r.originalPrice,
+              currency: money.currency,
+            }
+          : r,
+      ),
+    [relatedProducts, money.convert, money.currency],
   );
 
-  // Update price and availability when variant changes
-  const currentPrice = selectedVariant
-    ? parseFloat(selectedVariant.price.amount)
-    : product?.price ?? 0;
+  const parsedVariantPrice = selectedVariant ? parseFloat(selectedVariant.price.amount) : NaN;
+  const currentPrice =
+    Number.isFinite(parsedVariantPrice) && parsedVariantPrice > 0
+      ? parsedVariantPrice
+      : typeof product?.price === "number" && Number.isFinite(product.price) && product.price > 0
+        ? product.price
+        : 0;
   const currentCurrency = selectedVariant
     ? selectedVariant.price.currencyCode
-    : product?.currency ?? 'USD';
+    : product?.currency ?? "USD";
   const isAvailable = selectedVariant
     ? selectedVariant.availableForSale
     : product?.availableForSale ?? true;
 
-  const applyShopifyProduct = (p: any) => {
-    shopifyDataRef.current = p;
+  const applyAliExpressServiceProduct = (p: any) => {
+    productDataRef.current = p;
 
     const options: { name: string; values: string[] }[] = (p.options || []).filter(
-      (opt: any) => Array.isArray(opt.values) && opt.values.length > 0 &&
-        !(opt.values.length === 1 && opt.values[0] === 'Default Title')
+      (opt: any) =>
+        Array.isArray(opt.values) &&
+        opt.values.length > 0 &&
+        !(opt.values.length === 1 && opt.values[0] === "Default Title"),
     );
 
     setProductOptions(options);
-    // Pre-select first value for each option
     const defaults: Record<string, string> = {};
-    options.forEach((opt) => { defaults[opt.name] = opt.values[0]; });
+    options.forEach((opt) => {
+      defaults[opt.name] = opt.values[0];
+    });
     setSelectedOptions(defaults);
 
     setProduct({
@@ -768,71 +763,243 @@ export function ProductDetail() {
       description: p.descriptionHtml || p.description,
       descriptionHtml: p.descriptionHtml,
       price: parseFloat(p.priceRange.minVariantPrice.amount),
-      currency: p.priceRange.minVariantPrice.currencyCode,
-      category: p.productType || "Shopify",
+      currency: p.priceRange.minVariantPrice.currencyCode || "USD",
+      category: p.productType || "Shop",
       tags: Array.isArray(p.tags) ? p.tags.filter((t: string) => t.trim().length > 0) : [],
       images: p.images.edges.map((e: any) => e.node.url),
       media: parseMedia(p),
       location: "Online",
-      user_id: "shopify",
+      user_id: "aliexpress",
       status: "active",
       variantId: p.variants.edges[0]?.node?.id,
-      availableForSale: p.variants.edges[0]?.node?.availableForSale,
-      shipping: buildShippingInfo(p),
-      cjVid: getMetafieldValue(p, ["cj_vid", "cj_variant_id", "cj_sku"]),
+      availableForSale: p.variants.edges[0]?.node?.availableForSale ?? true,
+      shipping: buildShippingInfo(p, p.shipping),
       importedReviews: Array.isArray(p.importedReviews) ? p.importedReviews : [],
+      source: "aliexpress",
+      aeProductId: p.id,
+      soldCount: typeof p.ordersCount === "number" && Number.isFinite(p.ordersCount) && p.ordersCount > 0 ? p.ordersCount : undefined,
+      aeRating: p.rating ?? null,
+      aeReviewCount: p.reviewCount ?? null,
+      storeName: p.storeName ?? null,
+      storeScore: p.storeScore ?? null,
+      storePositiveRate: p.storePositiveRate ?? null,
     });
+  };
+
+  const hasValidAePrice = (p: AeProduct, skus: AeSku[]): boolean =>
+    (typeof p.min_price_usd === "number" && Number.isFinite(p.min_price_usd) && p.min_price_usd > 0) ||
+    skus.some((s) => typeof s.price_usd === "number" && Number.isFinite(s.price_usd) && s.price_usd > 0);
+
+  const applyAeProduct = (p: AeProduct, skus: AeSku[], opts?: { preserveSelection?: boolean }) => {
+    setAeSkus(skus);
+
+    const options = (p.options || [])
+      .map((o) => ({ name: o.name, values: o.values.map((v) => v.name).filter(Boolean) }))
+      .filter((o) => o.values.length > 0);
+    setProductOptions(options);
+
+    const firstInStock =
+      skus.find((s) => s.stock > 0 && typeof s.price_usd === "number" && s.price_usd > 0) ??
+      skus.find((s) => s.stock > 0) ??
+      skus[0];
+
+    setSelectedOptions((prev) => {
+      const defaults: Record<string, string> = {};
+      options.forEach((o) => {
+        const prevVal = opts?.preserveSelection ? prev[o.name] : undefined;
+        defaults[o.name] =
+          prevVal && o.values.includes(prevVal)
+            ? prevVal
+            : firstInStock?.options?.[o.name] ?? o.values[0];
+      });
+      if (
+        opts?.preserveSelection &&
+        skus.length > 0 &&
+        !skus.some((s) => options.every((o) => !defaults[o.name] || s.options?.[o.name] === defaults[o.name]))
+      ) {
+        const fallback: Record<string, string> = {};
+        options.forEach((o) => {
+          fallback[o.name] = firstInStock?.options?.[o.name] ?? o.values[0];
+        });
+        return fallback;
+      }
+      return defaults;
+    });
+
+    const skuMin = skus.reduce<number | null>((min, s) => {
+      const sp = typeof s.price_usd === "number" && Number.isFinite(s.price_usd) && s.price_usd > 0 ? s.price_usd : null;
+      return sp !== null && (min === null || sp < min) ? sp : min;
+    }, null);
+    const validMinPrice =
+      typeof p.min_price_usd === "number" && Number.isFinite(p.min_price_usd) && p.min_price_usd > 0
+        ? p.min_price_usd
+        : skuMin;
+
+    setProduct((prev) => ({
+      id: p.id,
+      title: p.title,
+      description: p.description_html ?? "",
+      descriptionHtml: p.description_html ?? undefined,
+      price: validMinPrice ?? (opts?.preserveSelection && prev?.price && prev.price > 0 ? prev.price : 0),
+      currency: "USD",
+      compareAtPrice:
+        typeof p.compare_at_usd === "number" && Number.isFinite(p.compare_at_usd) && p.compare_at_usd > 0
+          ? p.compare_at_usd
+          : opts?.preserveSelection
+            ? prev?.compareAtPrice
+            : undefined,
+      category: p.category_id ?? "Shop",
+      tags: [],
+      images: p.images,
+      media: aeMediaItems(p),
+      location: "Online",
+      user_id: "aliexpress",
+      status: "active",
+      variantId: firstInStock?.sku_id ?? p.id,
+      availableForSale: skus.length === 0 ? true : skus.some((s) => s.stock > 0),
+      shipping: { ...DEFAULT_SHIPPING_INFO, shipsFrom: p.ships_from || DEFAULT_SHIPPING_INFO.shipsFrom },
+      importedReviews: opts?.preserveSelection ? (prev?.importedReviews ?? []) : [],
+      source: "aliexpress",
+      aeProductId: p.id,
+      soldCount:
+        typeof p.orders_count === "number" && Number.isFinite(p.orders_count) && p.orders_count > 0
+          ? p.orders_count
+          : opts?.preserveSelection
+            ? prev?.soldCount
+            : undefined,
+      aeRating: p.rating,
+      aeReviewCount: p.review_count,
+      storeName: p.store_name ?? null,
+      storeScore: p.store_score ?? null,
+      storePositiveRate: p.store_positive_rate ?? null,
+    }));
   };
 
   const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
   const fetchProduct = async () => {
-    setIsLoading(true);
-    shopifyDataRef.current = null;
-    
-    // Stale closure guard
     const fetchId = id;
-    // Always decode — URL params may be percent-encoded (e.g. gid%3A%2F%2F...)
-    const decodedId = decodeURIComponent(fetchId || '');
+    const isSameProductRefresh =
+      loadedRouteIdRef.current === fetchId &&
+      product !== null &&
+      product.id !== undefined;
+
+    if (!isSameProductRefresh) {
+      setIsLoading(true);
+      setIsPriceLoading(false);
+      productDataRef.current = null;
+      setAeSkus(null);
+    }
+
+    const decodedId = decodeURIComponent(fetchId || "");
+    const marketCountry = getMarketCountry();
 
     try {
-      // --- Path 1: Shopify handle (preferred, most efficient) ---
-      if (!decodedId.startsWith('gid://') && !UUID_RE.test(decodedId)) {
-        const p = await shopifyService.getProductByHandle(decodedId);
+      // --- Path 0: AliExpress catalog (DB + regional cache first, live ae-product refresh/fallback) ---
+      if (isAeHandle(decodedId)) {
+        const dbResult = await getAeProductByHandle(decodedId, marketCountry);
+        if (fetchId !== id) return;
+        const found = dbResult ?? (await fetchLiveAeProduct(decodedId, marketCountry));
+        if (fetchId !== id) return;
+        if (found) {
+          loadedRouteIdRef.current = fetchId;
+          loadedMarketRef.current = marketCountry;
+          applyAeProduct(found.product, found.skus, { preserveSelection: isSameProductRefresh });
+          const missingPrice = !hasValidAePrice(found.product, found.skus);
+          setIsLoading(false);
+          if (dbResult && (!dbResult.hasRegionalPrice || missingPrice)) {
+            if (missingPrice) setIsPriceLoading(true);
+            fetchLiveAeProduct(dbResult.product.id, marketCountry)
+              .then((live) => {
+                if (fetchId !== id || !live) return;
+                if (!hasValidAePrice(live.product, live.skus) && hasValidAePrice(found.product, found.skus)) {
+                  return;
+                }
+                applyAeProduct(live.product, live.skus, { preserveSelection: true });
+              })
+              .catch(() => { /* keep DB price if regional refresh fails */ })
+              .finally(() => {
+                if (fetchId === id) setIsPriceLoading(false);
+              });
+          }
+          getAeProductReviews(found.product.id)
+            .then((reviews) => {
+              if (fetchId !== id || reviews.length === 0) return;
+              setProduct((prev) => (prev && prev.id === found.product.id ? { ...prev, importedReviews: reviews } : prev));
+            })
+            .catch(() => { /* non-critical */ });
+          getAeRelated(found.product.category_id, found.product.id, 16, marketCountry)
+            .then((list) => {
+              if (fetchId !== id) return;
+              setRelatedProducts(shuffleArray(list).slice(0, 12));
+            })
+            .catch(() => { /* non-critical */ });
+          return;
+        }
+      }
 
+      // --- Path 1: AliExpress handle fallback ---
+      if (!UUID_RE.test(decodedId)) {
+        const p = await aliexpressService.getProductByHandle(decodedId);
         if (fetchId !== id) return;
 
         if (p) {
-          applyShopifyProduct(p);
+          loadedRouteIdRef.current = fetchId;
+          loadedMarketRef.current = marketCountry;
+          applyAliExpressServiceProduct(p);
           setIsLoading(false);
-
-          // Fetch related products in the background (same product type for relevance)
-          const typeQuery = p.productType ? `product_type:${p.productType}` : undefined;
-          shopifyService.getProducts(16, undefined, typeQuery).then(({ products }) => {
-            if (fetchId !== id) return;
-            const related = shuffleArray(
-              products.filter((edge: any) => edge.node.handle !== decodedId)
-            )
-              .slice(0, 12)
-              .map((edge: any) => {
-                const rp = edge.node;
-                return {
-                  id: rp.handle ?? rp.id,
-                  title: rp.title,
-                  description: rp.description,
-                  price: parseFloat(rp.priceRange.minVariantPrice.amount),
-                  currency: rp.priceRange.minVariantPrice.currencyCode,
-                  category: "Shopify",
-                  images: rp.images.edges.map((e: any) => e.node.url),
-                  location: "Online",
-                  user_id: "shopify",
-                  status: "active",
-                  variantId: rp.variants.edges[0]?.node?.id,
-                };
+          const initialAmt = parseFloat(p.priceRange?.minVariantPrice?.amount ?? "0");
+          if (!Number.isFinite(initialAmt) || initialAmt <= 0) {
+            setIsPriceLoading(true);
+            fetchLiveAeProduct(p.id, marketCountry)
+              .then((live) => {
+                if (fetchId !== id || !live || !hasValidAePrice(live.product, live.skus)) return;
+                applyAeProduct(live.product, live.skus, { preserveSelection: true });
+              })
+              .catch(() => { /* non-critical */ })
+              .finally(() => {
+                if (fetchId === id) setIsPriceLoading(false);
               });
-            setRelatedProducts(related);
-          }).catch(() => { /* non-critical — silently ignore */ });
+          }
+          getAeProductReviews(p.id)
+            .then((reviews) => {
+              if (fetchId !== id || reviews.length === 0) return;
+              setProduct((prev) => (prev && prev.id === p.id ? { ...prev, importedReviews: reviews } : prev));
+            })
+            .catch(() => { /* non-critical */ });
 
+          aliexpressService
+            .getProducts(16, undefined, p.productType || undefined)
+            .then(({ products }) => {
+              if (fetchId !== id) return;
+              const related = shuffleArray(
+                products.filter((edge: any) => edge.node.handle !== decodedId),
+              )
+                .slice(0, 12)
+                .map((edge: any) => {
+                  const rp = edge.node;
+                  const orig = rp.compareAtPrice ? parseFloat(rp.compareAtPrice.amount) : NaN;
+                  return {
+                    id: rp.handle ?? rp.id,
+                    title: rp.title,
+                    description: rp.description,
+                    price: parseFloat(rp.priceRange.minVariantPrice.amount),
+                    originalPrice: Number.isFinite(orig) && orig > 0 ? orig : undefined,
+                    currency: rp.priceRange.minVariantPrice.currencyCode || "USD",
+                    category: rp.productType || "Shop",
+                    images: rp.images.edges.map((e: any) => e.node.url),
+                    location: "Online",
+                    user_id: "aliexpress",
+                    status: "active",
+                    source: "aliexpress" as const,
+                    variantId: rp.variants.edges[0]?.node?.id,
+                    rating: rp.rating ?? undefined,
+                    reviewCount: rp.reviewCount ?? undefined,
+                  };
+                });
+              setRelatedProducts(related);
+            })
+            .catch(() => { /* non-critical */ });
           return;
         }
 
@@ -841,54 +1008,18 @@ export function ProductDetail() {
         return;
       }
 
-      // --- Path 2: Legacy Shopify GID (backward compat for old URLs) ---
-      if (decodedId.startsWith('gid://shopify/Product/')) {
-        const result = await shopifyService.getProducts(250);
-
-        if (fetchId !== id) return;
-
-        const found = result.products.find((edge: any) => edge.node.id === decodedId);
-
-        if (found) {
-          applyShopifyProduct(found.node);
-
-          const related = shuffleArray(result.products.filter((edge: any) => edge.node.id !== decodedId))
-            .slice(0, 12)
-            .map((edge: any) => {
-              const rp = edge.node;
-              return {
-                id: rp.id,
-                title: rp.title,
-                description: rp.description,
-                price: parseFloat(rp.priceRange.minVariantPrice.amount),
-                currency: rp.priceRange.minVariantPrice.currencyCode,
-                category: "Shopify",
-                images: rp.images.edges.map((e: any) => e.node.url),
-                location: "Online",
-                user_id: "shopify",
-                status: "active",
-                variantId: rp.variants.edges[0]?.node?.id,
-              };
-            });
-          setRelatedProducts(related);
-          setIsLoading(false);
-          return;
-        }
-
-        // GID not found in first 250 — don't fall through to Supabase
+      // --- Path 2: Supabase marketplace listing (UUID) ---
+      if (!isSupabaseConfigured()) {
         toast.error("Product not found");
         navigate("/shop");
         return;
       }
-
-      // --- Path 3: Supabase marketplace listing (UUID) ---
-      if (fetchId !== id) return;
 
       const supabase = await getSupabase();
       const { data, error } = await supabase
-        .from('shop_listings')
-        .select('*')
-        .eq('id', fetchId)
+        .from("shop_listings")
+        .select("*")
+        .eq("id", fetchId)
         .maybeSingle();
 
       if (fetchId !== id) return;
@@ -897,8 +1028,8 @@ export function ProductDetail() {
       if (data) {
         let imageUrls: string[] = [];
         if (Array.isArray(data.images)) {
-          imageUrls = data.images.filter((img: any) => typeof img === 'string' && img.startsWith('http'));
-        } else if (typeof data.images === 'string') {
+          imageUrls = data.images.filter((img: any) => typeof img === "string" && img.startsWith("http"));
+        } else if (typeof data.images === "string") {
           try {
             const parsed = JSON.parse(data.images);
             imageUrls = Array.isArray(parsed) ? parsed : [data.images];
@@ -912,8 +1043,8 @@ export function ProductDetail() {
         navigate("/shop");
       }
     } catch (error) {
-      devLog.error('Error fetching product:', error);
-      if (fetchId === id) {
+      devLog.error("Error fetching product:", error);
+      if (fetchId === id && !isSameProductRefresh) {
         toast.error("Error loading product");
         navigate("/shop");
       }
@@ -946,14 +1077,27 @@ export function ProductDetail() {
 
   const handleSubmitReport = async () => {
     if (!product) return;
+    if (!user) {
+      toast.error("Please sign in to report a listing");
+      return;
+    }
     setIsSubmittingReport(true);
     try {
-      devLog.info("[product-report] submitted", {
-        productId: product.id,
+      const supabase = await getSupabase();
+      const { error } = await supabase.from("product_reports").insert({
+        product_id: product.id,
+        reporter_user_id: user.id,
         reason: reportReason,
-        details: reportDetails,
+        details: reportDetails.trim() || null,
       });
-      await new Promise((resolve) => setTimeout(resolve, 600));
+      if (error) {
+        if ((error as any).code === "23505") {
+          toast.info("You have already reported this listing.");
+          setReportOpen(false);
+          return;
+        }
+        throw error;
+      }
       toast.success("Report submitted. Our team will review this listing.");
       setReportOpen(false);
       setReportDetails("");
@@ -965,49 +1109,61 @@ export function ProductDetail() {
     }
   };
 
+  const isAliExpressProduct = product?.source === "aliexpress" || product?.user_id === "aliexpress";
+
   const handleAddToCart = async () => {
     if (!product) return;
-    if (product.user_id !== 'shopify') {
+    if (!isAliExpressProduct) {
       toast.info("Marketplace checkout coming soon.");
       return;
     }
 
-    // Use cached variant data instead of re-fetching
-    const targetVariantId = selectedVariant?.id || product.variantId;
-
+    const targetVariantId = selectedVariant?.id || product.variantId || product.id;
     if (!targetVariantId) {
       toast.error("Please select all required options");
       return;
     }
-
+    if (!Number.isFinite(currentPrice) || currentPrice <= 0) {
+      toast.error("Price is currently unavailable for this item");
+      return;
+    }
     if (selectedVariant && !selectedVariant.availableForSale) {
       toast.error("This item is currently out of stock");
       return;
     }
 
-    const optionLabel = Object.values(selectedOptions).filter(Boolean).join(' / ');
+    const optionLabel = Object.values(selectedOptions).filter(Boolean).join(" / ");
+    const itemImage = (selectedVariant as any)?.image || product.images[0];
 
-    await addToCart(targetVariantId, {
-      variantId: targetVariantId,
-      title: product.title + (optionLabel ? ` - ${optionLabel}` : ''),
-      price: currentPrice,
-      currency: currentCurrency,
-      image: product.images[0],
-    });
+    await addToCart(
+      targetVariantId,
+      {
+        variantId: targetVariantId,
+        title: product.title + (optionLabel ? ` - ${optionLabel}` : ""),
+        price: currentPrice,
+        currency: currentCurrency,
+        image: itemImage,
+      },
+      quantity,
+    );
   };
 
   const [isCheckingOut, setIsCheckingOut] = useState(false);
 
   const handleCheckout = async () => {
     if (!product) return;
-    if (product.user_id !== 'shopify') {
+    if (!isAliExpressProduct) {
       toast.info("Marketplace checkout coming soon.");
       return;
     }
 
-    const targetVariantId = selectedVariant?.id || product.variantId;
+    const targetVariantId = selectedVariant?.id || product.variantId || product.id;
     if (!targetVariantId) {
       toast.error("Please select all required options");
+      return;
+    }
+    if (!Number.isFinite(currentPrice) || currentPrice <= 0) {
+      toast.error("Price is currently unavailable for this item");
       return;
     }
     if (selectedVariant && !selectedVariant.availableForSale) {
@@ -1017,15 +1173,25 @@ export function ProductDetail() {
 
     setIsCheckingOut(true);
     try {
-      const result = await shopifyService.createCart({ variantId: targetVariantId, quantity });
-      const safeCheckoutUrl = result?.checkoutUrl ? formatCheckoutUrl(result.checkoutUrl) : "";
-      if (safeCheckoutUrl) {
-        window.location.href = safeCheckoutUrl;
-      } else {
-        toast.error("Could not initiate checkout. Please try again.");
-      }
-    } catch {
-      toast.error("Could not initiate checkout. Please try again.");
+      const optionLabel = Object.values(selectedOptions).filter(Boolean).join(" / ");
+      const itemImage = (selectedVariant as any)?.image || product.images[0];
+      const order = shopCartOrder(
+        [
+          {
+            id: `direct_${targetVariantId}`,
+            variantId: targetVariantId,
+            title: product.title + (optionLabel ? ` - ${optionLabel}` : ""),
+            price: currentPrice,
+            currency: currentCurrency,
+            quantity,
+            image: itemImage,
+          },
+        ],
+        false,
+      );
+      openCartCheckout(order);
+    } catch (err: any) {
+      toast.error(err?.message || "Could not initiate checkout. Please try again.");
     } finally {
       setIsCheckingOut(false);
     }
@@ -1034,448 +1200,476 @@ export function ProductDetail() {
   return (
     <div>
       <div className="container mx-auto pt-0 sm:pt-3 pb-8 md:py-8 max-w-6xl px-4">
-        {/* Top bar removed — back navigation no longer shown here */}
-
-        {/* Loading state */}
         {isLoading && (
           <div className="flex items-center justify-center min-h-[50vh]">
             <LoadingSpinner size={40} color="hsl(var(--primary))" />
           </div>
         )}
 
-        {!isLoading && product && <div className="grid grid-cols-1 md:grid-cols-2 gap-2 md:gap-8 lg:gap-12">
-          {/* Left: Media (images + video) */}
-          {(() => {
-            const mediaItems: MediaItem[] = (
-              product.media && product.media.length > 0
-                ? [...product.media]
-                : product.images.map(url => ({ type: 'image' as const, url }))
-            ).sort((a, b) => mediaRank(a) - mediaRank(b));
-            const selected = mediaItems[selectedImage] ?? mediaItems[0];
+        {!isLoading && product && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2 md:gap-8 lg:gap-12">
+            {/* Left: Media (images + video) */}
+            {(() => {
+              const mediaItems: MediaItem[] = (
+                product.media && product.media.length > 0
+                  ? [...product.media]
+                  : product.images.map((url) => ({ type: "image" as const, url }))
+              ).sort((a, b) => mediaRank(a) - mediaRank(b));
+              const selected = mediaItems[selectedImage] ?? mediaItems[0];
 
-            // First real photo = cover for the video(s), instead of Shopify's auto-generated frame
-            const coverImage =
-              mediaItems.find((m): m is Extract<MediaItem, { type: 'image' }> => m.type === 'image')?.url
-              ?? product.images[0];
+              const coverImage =
+                mediaItems.find((m): m is Extract<MediaItem, { type: "image" }> => m.type === "image")?.url ??
+                product.images[0];
 
-            return (
-              <div className="space-y-4">
-                <div className="relative -mx-4 sm:mx-0 aspect-square rounded-none sm:rounded-xl overflow-hidden bg-muted">
-                  {mediaItems.length === 0 ? (
-                    <div className="w-full h-full flex items-center justify-center">
-                      <Package className="h-16 w-16 text-muted-foreground" />
-                    </div>
-                  ) : selected?.type === 'video' ? (
-                    <video
-                      key={selectedImage}
-                      className="w-full h-full object-contain bg-white"
-                      controls
-                      controlsList="nodownload noplaybackrate"
-                      disablePictureInPicture
-                      disableRemotePlayback
-                      onContextMenu={(e) => e.preventDefault()}
-                      playsInline
-                      preload="metadata"
-                      poster={coverImage ?? selected.previewUrl}
-                    >
-                      {[...selected.sources]
-                        .sort((a, b) => sourceRank(a) - sourceRank(b))
-                        .map((s, i) => (
-                          <source
-                            key={i}
-                            src={s.url}
-                            type={s.mimeType}
-                            onError={() => console.error('Video source failed', s.url, s.mimeType)}
-                          />
-                        ))}
-                      Your browser doesn't support embedded videos.
-                    </video>
-                  ) : selected?.type === 'external' ? (
-                    <iframe
-                      key={selectedImage}
-                      src={selected.embedUrl}
-                      className="w-full h-full"
-                      sandbox="allow-scripts allow-same-origin allow-presentation"
-                      referrerPolicy="strict-origin-when-cross-origin"
-                      allow="autoplay; encrypted-media"
-                      allowFullScreen
-                    />
-                  ) : (
-                    <img
-                      src={(selected as any).url ?? product.images[selectedImage]}
-                      alt={product.title}
-                      className="w-full h-full object-cover"
-                    />
-                  )}
-                  <Button variant="ghost" size="icon" className="absolute top-3 right-3 bg-background/80 backdrop-blur-sm">
-                    <Share2 className="h-4 w-4" />
-                  </Button>
-                </div>
-
-                {mediaItems.length > 1 && (
-                  <div className="flex gap-2 overflow-x-auto pb-2">
-                    {mediaItems.map((item, idx) => {
-                      const thumbSrc = item.type === 'image' ? item.url
-                        : item.type === 'video' ? (coverImage ?? item.previewUrl)
-                        : item.type === 'external' ? item.previewUrl
-                        : undefined;
-                      return (
-                        <button
-                          key={idx}
-                          onClick={() => setSelectedImage(idx)}
-                          className={`relative w-20 aspect-square rounded-lg overflow-hidden border-2 transition-all flex-shrink-0 ${
-                            selectedImage === idx ? 'border-primary' : 'border-transparent opacity-70 hover:opacity-100'
-                          }`}
-                        >
-                          {thumbSrc ? (
-                            <img src={thumbSrc} alt="" className="w-full h-full object-cover" />
-                          ) : (
-                            <div className="w-full h-full bg-muted flex items-center justify-center">
-                              <Package className="h-6 w-6 text-muted-foreground" />
-                            </div>
-                          )}
-                          {(item.type === 'video' || item.type === 'external') && (
-                            <div className="absolute inset-0 flex items-center justify-center bg-black/30">
-                              <PlayCircle className="h-6 w-6 text-white" />
-                            </div>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-
-              {/* Description + store — desktop only, lives under images in col 1 */}
-              <div className="hidden md:block space-y-4 pt-2">
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between border-b border-border/60 pb-3">
-                    <p className="text-base font-bold">Item description</p>
-                    <button
-                      onClick={() => setReportOpen(true)}
-                      className="text-sm text-muted-foreground hover:text-foreground underline underline-offset-2"
-                    >
-                      report
-                    </button>
-                  </div>
-                  <ProductInfoSections key={product.id} html={product.description} />
-                </div>
-                <div className="grid grid-cols-2 gap-4 text-sm">
-                  <div className="flex items-center gap-2">
-                    <Store className="h-4 w-4 text-muted-foreground" />
-                    <div>
-                      <p className="font-medium">Store</p>
-                      <p className="text-muted-foreground">{product.user_id === 'shopify' ? 'Verified Store' : 'Marketplace'}</p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Package className="h-4 w-4 text-muted-foreground" />
-                    <div>
-                      <p className="font-medium">Shipping</p>
-                      <p className="text-muted-foreground">Fast Delivery</p>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* Product image showcase — desktop/tablet only here, part of
-                  this left column's flow so the sticky buy box (right
-                  column) has something to track alongside. Gated on
-                  isDesktopLayout (768px, matching this component's other
-                  md: breakpoints) so only one copy ever renders — otherwise
-                  we'd eager-load the first image twice. On phones this same
-                  content renders further down, under the description. */}
-              {isDesktopLayout && renderProductShowcase("mt-10")}
-            </div>
-            );
-          })()}
-
-
-          {/* Right: Info — outer div stretches to match the left column's
-              height (default grid behavior); the inner div is what actually
-              sticks and tracks alongside it while scrolling, same pattern
-              as the gift-card detail page's purchase card. */}
-          <div>
-            <div className="md:sticky md:top-20 space-y-6">
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <Badge variant="secondary">{product.category}</Badge>
-                <div className="flex items-center gap-1">
-                  <Button variant="ghost" size="icon">
-                    <Heart className="h-4 w-4" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    onClick={handleShare}
-                    aria-label="Share product"
-                    title="Share product"
-                  >
-                    <Share2 className="h-4 w-4" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    onClick={() => setReportOpen(true)}
-                    aria-label="Report product"
-                    title="Report product"
-                  >
-                    <Flag className="h-4 w-4" />
-                  </Button>
-                  <CartSheet />
-                </div>
-              </div>
-              {product.tags && product.tags.length > 0 && (
-                <div className="flex flex-wrap gap-1.5">
-                  {product.tags.map(tag => (
-                    <Badge key={tag} variant="outline" className="text-xs font-normal text-muted-foreground">
-                      {tag}
-                    </Badge>
-                  ))}
-                </div>
-              )}
-
-              <h1 className="text-2xl md:text-3xl font-bold">{product.title}</h1>
-
-              <div className="flex items-center gap-2">
-                <div className="relative inline-flex leading-[0]">
-                  {/* Track: five outlined stars in a soft neutral tone */}
-                  <div className="flex items-center gap-0.5">
-                    {[0, 1, 2, 3, 4].map((i) => (
-                      <Star key={`track-${i}`} className="h-4 w-4 text-muted-foreground/25" strokeWidth={1.5} />
-                    ))}
-                  </div>
-                  {/* Fill: same five stars, gradient-filled, clipped to the
-                      rating percentage so partial ratings render as a
-                      partial last star — no extra assets, pure CSS width. */}
-                  <div
-                    className={`absolute inset-0 flex items-center gap-0.5 overflow-hidden ${starFillWidth(displayRating)}`}
-                  >
-                    {[0, 1, 2, 3, 4].map((i) => (
-                      <Star
-                        key={`fill-${i}`}
-                        className="h-4 w-4 flex-shrink-0 fill-[url(#pexly-star-gradient)] text-amber-500 drop-shadow-[0_1px_1.5px_rgba(180,83,9,0.35)]"
-                        strokeWidth={1.5}
-                      />
-                    ))}
-                  </div>
-                  {/* Gradient definition referenced by the fill above.
-                      0×0 and aria-hidden — contributes no layout, no
-                      network request, just an inline SVG def. */}
-                  <svg width="0" height="0" className="absolute" aria-hidden="true">
-                    <defs>
-                      <linearGradient id="pexly-star-gradient" x1="0%" y1="0%" x2="0%" y2="100%">
-                        <stop offset="0%" stopColor="#fde68a" />
-                        <stop offset="55%" stopColor="#f5b942" />
-                        <stop offset="100%" stopColor="#d97706" />
-                      </linearGradient>
-                    </defs>
-                  </svg>
-                </div>
-                {ratingSummary && (
-                  <span className="flex items-baseline gap-1 text-sm">
-                    <span className="font-bold text-foreground">{ratingSummary.avg.toFixed(1)}</span>
-                    <span className="text-muted-foreground">({ratingSummary.count})</span>
-                  </span>
-                )}
-              </div>
-
-              <div className="flex items-baseline gap-3">
-                <span className="text-3xl font-bold">
-                  {currentCurrency} {currentPrice.toLocaleString()}
-                </span>
-                {product.user_id === 'shopify' && (
-                  <span className="text-lg text-muted-foreground line-through">
-                    {currentCurrency} {(currentPrice * 1.2).toLocaleString()}
-                  </span>
-                )}
-              </div>
-            </div>
-
-            <Separator />
-
-            <div className="space-y-5">
-              {/* Options selection — all product options rendered generically */}
-              {productOptions.length > 0 && (
+              return (
                 <div className="space-y-4">
-                  {productOptions.map((opt) => {
-                    const isSizeOption = opt.name.toLowerCase().includes('size') || opt.name.toLowerCase() === 'taille';
-                    return (
-                      <div key={opt.name} className="space-y-2">
-                        <div className="flex items-center justify-between">
-                          <p className="text-sm font-semibold">{opt.name}</p>
-                          {isSizeOption && (
-                            <span className="text-xs text-muted-foreground cursor-pointer hover:underline">Size Guide</span>
-                          )}
-                        </div>
-                        <div className="flex flex-wrap gap-2">
-                          {opt.values.map((val) => (
-                            <button
-                              key={val}
-                              onClick={() => setSelectedOptions(prev => ({ ...prev, [opt.name]: val }))}
-                              className={`h-10 min-w-[3rem] px-3 rounded-lg text-sm font-bold border-2 transition-all ${
-                                selectedOptions[opt.name] === val
-                                  ? 'bg-foreground text-background border-foreground shadow-md'
-                                  : 'bg-background text-foreground border-border/40 hover:border-primary/50'
-                              }`}
-                            >
-                              {val}
-                            </button>
+                  <div className="relative -mx-4 sm:mx-0 aspect-square rounded-none sm:rounded-xl overflow-hidden bg-muted">
+                    {mediaItems.length === 0 ? (
+                      <div className="w-full h-full flex items-center justify-center">
+                        <Package className="h-16 w-16 text-muted-foreground" />
+                      </div>
+                    ) : selected?.type === "video" ? (
+                      <video
+                        key={selectedImage}
+                        className="w-full h-full object-contain bg-white"
+                        controls
+                        controlsList="nodownload noplaybackrate"
+                        disablePictureInPicture
+                        disableRemotePlayback
+                        onContextMenu={(e) => e.preventDefault()}
+                        playsInline
+                        preload="metadata"
+                        poster={coverImage ?? selected.previewUrl}
+                      >
+                        {[...selected.sources]
+                          .sort((a, b) => sourceRank(a) - sourceRank(b))
+                          .map((s, i) => (
+                            <source
+                              key={i}
+                              src={s.url}
+                              type={s.mimeType}
+                              onError={() => console.error("Video source failed", s.url, s.mimeType)}
+                            />
                           ))}
+                        Your browser doesn&apos;t support embedded videos.
+                      </video>
+                    ) : selected?.type === "external" ? (
+                      <iframe
+                        key={selectedImage}
+                        src={selected.embedUrl}
+                        className="w-full h-full"
+                        sandbox="allow-scripts allow-same-origin allow-presentation"
+                        referrerPolicy="strict-origin-when-cross-origin"
+                        allow="autoplay; encrypted-media"
+                        allowFullScreen
+                      />
+                    ) : (
+                      <img
+                        src={(selected as any).url ?? product.images[selectedImage]}
+                        alt={product.title}
+                        className="w-full h-full object-cover"
+                      />
+                    )}
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      onClick={handleShare}
+                      aria-label="Share product"
+                      className="absolute top-3 right-3 bg-background/80 backdrop-blur-sm"
+                    >
+                      <Share2 className="h-4 w-4" />
+                    </Button>
+                  </div>
+
+                  {mediaItems.length > 1 && (
+                    <div className="flex gap-2 overflow-x-auto pb-2">
+                      {mediaItems.map((item, idx) => {
+                        const thumbSrc =
+                          item.type === "image"
+                            ? item.url
+                            : item.type === "video"
+                              ? coverImage ?? item.previewUrl
+                              : item.type === "external"
+                                ? item.previewUrl
+                                : undefined;
+                        return (
+                          <button
+                            key={idx}
+                            onClick={() => setSelectedImage(idx)}
+                            className={`relative w-20 aspect-square rounded-lg overflow-hidden border-2 transition-all flex-shrink-0 ${
+                              selectedImage === idx ? "border-primary" : "border-transparent opacity-70 hover:opacity-100"
+                            }`}
+                          >
+                            {thumbSrc ? (
+                              <img src={thumbSrc} alt="" className="w-full h-full object-cover" />
+                            ) : (
+                              <div className="w-full h-full bg-muted flex items-center justify-center">
+                                <Package className="h-6 w-6 text-muted-foreground" />
+                              </div>
+                            )}
+                            {(item.type === "video" || item.type === "external") && (
+                              <div className="absolute inset-0 flex items-center justify-center bg-black/30">
+                                <PlayCircle className="h-6 w-6 text-white" />
+                              </div>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* Description + store — desktop only */}
+                  <div className="hidden md:block space-y-4 pt-2">
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between border-b border-border/60 pb-3">
+                        <p className="text-base font-bold">Item description</p>
+                        <button
+                          onClick={() => setReportOpen(true)}
+                          className="text-sm text-muted-foreground hover:text-foreground underline underline-offset-2"
+                        >
+                          report
+                        </button>
+                      </div>
+                      <ProductInfoSections key={product.id} html={product.description} />
+                    </div>
+                    <div className="grid grid-cols-2 gap-4 text-sm">
+                      <div className="flex items-center gap-2">
+                        <Store className="h-4 w-4 text-muted-foreground" />
+                        <div>
+                          <p className="font-medium">Store</p>
+                          <p className="text-muted-foreground">
+                            {isAliExpressProduct
+                              ? [
+                                  product.storeName || "Verified Seller",
+                                  product.storeScore ? `${product.storeScore.toFixed(1)}★` : null,
+                                  !product.storeScore && product.storePositiveRate
+                                    ? `${Math.round(product.storePositiveRate)}% positive`
+                                    : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(" · ")
+                              : "Marketplace"}
+                          </p>
                         </div>
                       </div>
-                    );
-                  })}
-                </div>
-              )}
-
-              <div className="space-y-3">
-                {/* Quantity selector + Add to Cart */}
-                <div className="flex gap-3 items-stretch">
-                  <div className="flex items-center border border-border rounded-lg overflow-hidden h-12 shrink-0">
-                    <button
-                      className="px-3 h-full flex items-center text-muted-foreground hover:text-foreground hover:bg-muted transition-colors disabled:opacity-40"
-                      onClick={() => setQuantity(q => Math.max(1, q - 1))}
-                      disabled={quantity <= 1}
-                      aria-label="Decrease quantity"
-                    >
-                      <Minus className="h-4 w-4" />
-                    </button>
-                    <span className="w-10 text-center text-sm font-semibold tabular-nums select-none">
-                      {quantity}
-                    </span>
-                    <button
-                      className="px-3 h-full flex items-center text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
-                      onClick={() => setQuantity(q => q + 1)}
-                      aria-label="Increase quantity"
-                    >
-                      <Plus className="h-4 w-4" />
-                    </button>
+                      <div className="flex items-center gap-2">
+                        <Package className="h-4 w-4 text-muted-foreground" />
+                        <div>
+                          <p className="font-medium">Shipping</p>
+                          <p className="text-muted-foreground">Fast Delivery</p>
+                        </div>
+                      </div>
+                    </div>
                   </div>
-                  <Button
-                    className="flex-1 h-12 text-base"
-                    size="lg"
-                    onClick={handleAddToCart}
-                    disabled={isAddingToCart || !isAvailable}
-                  >
-                    {isAddingToCart ? (
-                      <Loader2 className="h-5 w-5 animate-spin" />
-                    ) : !isAvailable ? (
-                      "Out of Stock"
-                    ) : (
+
+                  {isDesktopLayout && renderProductShowcase("mt-10")}
+                </div>
+              );
+            })()}
+
+            {/* Right: Info */}
+            <div>
+              <div className="md:sticky md:top-20 space-y-6">
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <Badge variant="secondary">{product.category}</Badge>
+                    <div className="flex items-center gap-1">
+                      <Button variant="ghost" size="icon">
+                        <Heart className="h-4 w-4" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        onClick={handleShare}
+                        aria-label="Share product"
+                        title="Share product"
+                      >
+                        <Share2 className="h-4 w-4" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        onClick={() => setReportOpen(true)}
+                        aria-label="Report product"
+                        title="Report product"
+                      >
+                        <Flag className="h-4 w-4" />
+                      </Button>
+                      <CartSheet />
+                    </div>
+                  </div>
+                  {product.tags && product.tags.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {product.tags.map((tag) => (
+                        <Badge key={tag} variant="outline" className="text-xs font-normal text-muted-foreground">
+                          {tag}
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
+
+                  <h1 className="text-2xl md:text-3xl font-bold">{product.title}</h1>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative inline-flex leading-[0]">
+                      <div className="flex items-center gap-0.5">
+                        {[0, 1, 2, 3, 4].map((i) => (
+                          <Star key={`track-${i}`} className="h-4 w-4 text-muted-foreground/25" strokeWidth={1.5} />
+                        ))}
+                      </div>
+                      <div
+                        className={`absolute inset-0 flex items-center gap-0.5 overflow-hidden ${starFillWidth(displayRating)}`}
+                      >
+                        {[0, 1, 2, 3, 4].map((i) => (
+                          <Star
+                            key={`fill-${i}`}
+                            className="h-4 w-4 flex-shrink-0 fill-[url(#pexly-star-gradient)] text-amber-500 drop-shadow-[0_1px_1.5px_rgba(180,83,9,0.35)]"
+                            strokeWidth={1.5}
+                          />
+                        ))}
+                      </div>
+                      <svg width="0" height="0" className="absolute" aria-hidden="true">
+                        <defs>
+                          <linearGradient id="pexly-star-gradient" x1="0%" y1="0%" x2="0%" y2="100%">
+                            <stop offset="0%" stopColor="#fde68a" />
+                            <stop offset="55%" stopColor="#f5b942" />
+                            <stop offset="100%" stopColor="#d97706" />
+                          </linearGradient>
+                        </defs>
+                      </svg>
+                    </div>
+                    {ratingSummary && (
+                      <span className="flex items-baseline gap-1 text-sm">
+                        <span className="font-bold text-foreground">{ratingSummary.avg.toFixed(1)}</span>
+                        <span className="text-muted-foreground">({ratingSummary.count})</span>
+                      </span>
+                    )}
+                    {soldLabel && (
                       <>
-                        <ShoppingCart className="h-5 w-5 mr-2" />
-                        Add to Cart
+                        <span className="text-muted-foreground/40 text-sm" aria-hidden="true">|</span>
+                        <span className="text-sm text-muted-foreground font-medium">{soldLabel}</span>
                       </>
                     )}
-                  </Button>
+                  </div>
+
+                  <div className="flex items-baseline gap-3">
+                    {currentPrice > 0 ? (
+                      <>
+                        <span className="text-3xl font-bold">
+                          {isAliExpressProduct && currentCurrency.toUpperCase() === "USD"
+                            ? money.format(currentPrice)
+                            : `${currentCurrency} ${currentPrice.toLocaleString()}`}
+                        </span>
+                        {isAliExpressProduct && aeCompareAt !== null && aeCompareAt > currentPrice && (
+                          <span className="text-lg text-muted-foreground line-through">
+                            {money.format(aeCompareAt)}
+                          </span>
+                        )}
+                      </>
+                    ) : isPriceLoading ? (
+                      <span className="inline-block h-9 w-28 rounded-md bg-muted animate-pulse" aria-label="Loading price" />
+                    ) : (
+                      <span className="text-base font-medium text-muted-foreground">Price unavailable</span>
+                    )}
+                  </div>
                 </div>
 
-                {/* Checkout button — only for Shopify products. Card marks are inline SVG
-                    (no external image hosts) so they render even with a strict CSP. */}
-                {product.user_id === 'shopify' && isAvailable && (
-                  <div className="space-y-2">
-                    <button
-                      onClick={handleCheckout}
-                      disabled={isCheckingOut || !isAvailable}
-                      className="w-full h-12 rounded-lg bg-[#FFC439] hover:bg-[#f0b429] active:bg-[#e0a420] transition-colors flex items-center justify-center gap-2 font-semibold text-[#003087] disabled:opacity-60 disabled:cursor-not-allowed"
-                      aria-label="Checkout"
-                    >
-                      {isCheckingOut ? (
-                        <Loader2 className="h-5 w-5 animate-spin text-[#003087]" />
-                      ) : (
-                        <>
-                          <span>Checkout</span>
-                          <div className="flex items-center gap-1">
-                            {/* Visa */}
-                            <svg viewBox="0 0 48 32" className="h-5 w-8" aria-label="Visa" role="img">
-                              <rect width="48" height="32" rx="4" fill="#fff" />
-                              <path d="M20.5 21.5h-2.9l1.8-11h2.9l-1.8 11Zm-6.9-11-2.8 7.6-.3-1.6-1-5.1s-.1-.9-1.2-.9H4l-.1.3s1.5.3 3.2 1.3l2.5 9.4h3l4.6-11H14.1Zm23.1 11H40l-2.4-11h-2.6c-1.1 0-1.4.9-1.4.9l-4.3 10.1h3l.6-1.7h3.7l.4 1.7Zm-4.2-4 1.5-4.2.9 4.2h-2.4Zm-8.6-3.7c0-1 .8-1.3 2.1-1.3.9 0 1.9.2 1.9.2l.5-2.3s-1.1-.4-2.3-.4c-2.7 0-4.6 1.4-4.6 3.5 0 1.9 1.7 2.4 2.8 3 1.1.6 1.5.9 1.5 1.4 0 .8-1 1.1-1.8 1.1-1.3 0-2.6-.5-2.6-.5l-.5 2.3s1.3.5 3 .5c2.7 0 4.7-1.3 4.7-3.6 0-2.7-3.7-2.8-3.7-4Z" fill="#1434CB"/>
-                            </svg>
-                            {/* Mastercard */}
-                            <svg viewBox="0 0 48 32" className="h-5 w-8" aria-label="Mastercard" role="img">
-                              <rect width="48" height="32" rx="4" fill="#fff" />
-                              <circle cx="20" cy="16" r="9" fill="#EB001B" />
-                              <circle cx="28" cy="16" r="9" fill="#F79E1B" />
-                              <path d="M24 9.5a9 9 0 0 1 0 13 9 9 0 0 1 0-13Z" fill="#FF5F00" />
-                            </svg>
-                            {/* American Express */}
-                            <svg viewBox="0 0 48 32" className="h-5 w-8" aria-label="American Express" role="img">
-                              <rect width="48" height="32" rx="4" fill="#016FD0" />
-                              <text x="24" y="20" textAnchor="middle" fontSize="9.5" fontWeight="700" fontFamily="Arial, sans-serif" fill="#fff">AMEX</text>
-                            </svg>
-                            {/* Discover */}
-                            <svg viewBox="0 0 48 32" className="h-5 w-8" aria-label="Discover" role="img">
-                              <rect width="48" height="32" rx="4" fill="#1a1a1a" />
-                              <text x="21" y="20" textAnchor="middle" fontSize="8" fontWeight="700" fontFamily="Arial, sans-serif" fill="#fff">DISC</text>
-                              <circle cx="40" cy="16" r="6" fill="#FF6600" />
-                            </svg>
-                          </div>
-                        </>
-                      )}
-                    </button>
-                    <button
-                      onClick={handleCheckout}
-                      disabled={isCheckingOut}
-                      className="w-full text-xs text-muted-foreground hover:text-foreground underline underline-offset-2 transition-colors"
-                    >
-                      More payment options
-                    </button>
-                  </div>
-                )}
+                <Separator />
 
-                <div className="flex items-center gap-2 text-sm">
-                  <Package className="h-4 w-4 text-muted-foreground" />
-                  <span className={isAvailable ? 'text-green-600' : 'text-destructive'}>
-                    {isAvailable ? 'In Stock & Ready to Deliver' : 'Out of Stock'}
-                  </span>
+                <div className="space-y-5">
+                  {productOptions.length > 0 && (
+                    <div className="space-y-4">
+                      {productOptions.map((opt) => {
+                        const isSizeOption =
+                          opt.name.toLowerCase().includes("size") || opt.name.toLowerCase() === "taille";
+                        return (
+                          <div key={opt.name} className="space-y-2">
+                            <div className="flex items-center justify-between">
+                              <p className="text-sm font-semibold">{opt.name}</p>
+                              {isSizeOption && (
+                                <span className="text-xs text-muted-foreground cursor-pointer hover:underline">
+                                  Size Guide
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap gap-2">
+                              {opt.values.map((val) => (
+                                <button
+                                  key={val}
+                                  onClick={() => setSelectedOptions((prev) => ({ ...prev, [opt.name]: val }))}
+                                  className={`h-10 min-w-[3rem] px-3 rounded-lg text-sm font-bold border-2 transition-all ${
+                                    selectedOptions[opt.name] === val
+                                      ? "bg-foreground text-background border-foreground shadow-md"
+                                      : "bg-background text-foreground border-border/40 hover:border-primary/50"
+                                  }`}
+                                >
+                                  {val}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div className="space-y-3">
+                    <div className="flex gap-3 items-stretch">
+                      <div className="flex items-center border border-border rounded-lg overflow-hidden h-12 shrink-0">
+                        <button
+                          className="px-3 h-full flex items-center text-muted-foreground hover:text-foreground hover:bg-muted transition-colors disabled:opacity-40"
+                          onClick={() => setQuantity((q) => Math.max(1, q - 1))}
+                          disabled={quantity <= 1}
+                          aria-label="Decrease quantity"
+                        >
+                          <Minus className="h-4 w-4" />
+                        </button>
+                        <span className="w-10 text-center text-sm font-semibold tabular-nums select-none">
+                          {quantity}
+                        </span>
+                        <button
+                          className="px-3 h-full flex items-center text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+                          onClick={() => setQuantity((q) => q + 1)}
+                          aria-label="Increase quantity"
+                        >
+                          <Plus className="h-4 w-4" />
+                        </button>
+                      </div>
+                      <Button
+                        className="flex-1 h-12 text-base"
+                        size="lg"
+                        onClick={handleAddToCart}
+                        disabled={isAddingToCart || !isAvailable || currentPrice <= 0}
+                      >
+                        {isAddingToCart ? (
+                          <Loader2 className="h-5 w-5 animate-spin" />
+                        ) : !isAvailable ? (
+                          "Out of Stock"
+                        ) : currentPrice <= 0 && isPriceLoading ? (
+                          "Loading price..."
+                        ) : (
+                          <>
+                            <ShoppingCart className="h-5 w-5 mr-2" />
+                            Add to Cart
+                          </>
+                        )}
+                      </Button>
+                    </div>
+
+                    {isAliExpressProduct && isAvailable && currentPrice > 0 && (
+                      <div className="space-y-2">
+                        <button
+                          onClick={handleCheckout}
+                          disabled={isCheckingOut || !isAvailable}
+                          className="w-full h-12 rounded-lg bg-[#FFC439] hover:bg-[#f0b429] active:bg-[#e0a420] transition-colors flex items-center justify-center gap-2 font-semibold text-[#003087] disabled:opacity-60 disabled:cursor-not-allowed"
+                          aria-label="Checkout"
+                        >
+                          {isCheckingOut ? (
+                            <Loader2 className="h-5 w-5 animate-spin text-[#003087]" />
+                          ) : (
+                            <>
+                              <span>Checkout</span>
+                              <div className="flex items-center gap-1">
+                                <svg viewBox="0 0 48 32" className="h-5 w-8" aria-label="Visa" role="img">
+                                  <rect width="48" height="32" rx="4" fill="#fff" />
+                                  <path
+                                    d="M20.5 21.5h-2.9l1.8-11h2.9l-1.8 11Zm-6.9-11-2.8 7.6-.3-1.6-1-5.1s-.1-.9-1.2-.9H4l-.1.3s1.5.3 3.2 1.3l2.5 9.4h3l4.6-11H14.1Zm23.1 11H40l-2.4-11h-2.6c-1.1 0-1.4.9-1.4.9l-4.3 10.1h3l.6-1.7h3.7l.4 1.7Zm-4.2-4 1.5-4.2.9 4.2h-2.4Zm-8.6-3.7c0-1 .8-1.3 2.1-1.3.9 0 1.9.2 1.9.2l.5-2.3s-1.1-.4-2.3-.4c-2.7 0-4.6 1.4-4.6 3.5 0 1.9 1.7 2.4 2.8 3 1.1.6 1.5.9 1.5 1.4 0 .8-1 1.1-1.8 1.1-1.3 0-2.6-.5-2.6-.5l-.5 2.3s1.3.5 3 .5c2.7 0 4.7-1.3 4.7-3.6 0-2.7-3.7-2.8-3.7-4Z"
+                                    fill="#1434CB"
+                                  />
+                                </svg>
+                                <svg viewBox="0 0 48 32" className="h-5 w-8" aria-label="Mastercard" role="img">
+                                  <rect width="48" height="32" rx="4" fill="#fff" />
+                                  <circle cx="20" cy="16" r="9" fill="#EB001B" />
+                                  <circle cx="28" cy="16" r="9" fill="#F79E1B" />
+                                  <path d="M24 9.5a9 9 0 0 1 0 13 9 9 0 0 1 0-13Z" fill="#FF5F00" />
+                                </svg>
+                                <svg viewBox="0 0 48 32" className="h-5 w-8" aria-label="American Express" role="img">
+                                  <rect width="48" height="32" rx="4" fill="#016FD0" />
+                                  <text x="24" y="20" textAnchor="middle" fontSize="9.5" fontWeight="700" fontFamily="Arial, sans-serif" fill="#fff">
+                                    AMEX
+                                  </text>
+                                </svg>
+                                <svg viewBox="0 0 48 32" className="h-5 w-8" aria-label="Discover" role="img">
+                                  <rect width="48" height="32" rx="4" fill="#1a1a1a" />
+                                  <text x="21" y="20" textAnchor="middle" fontSize="8" fontWeight="700" fontFamily="Arial, sans-serif" fill="#fff">
+                                    DISC
+                                  </text>
+                                  <circle cx="40" cy="16" r="6" fill="#FF6600" />
+                                </svg>
+                              </div>
+                            </>
+                          )}
+                        </button>
+                        <button
+                          onClick={handleCheckout}
+                          disabled={isCheckingOut}
+                          className="w-full text-xs text-muted-foreground hover:text-foreground underline underline-offset-2 transition-colors"
+                        >
+                          More payment options
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="flex items-center gap-2 text-sm">
+                      <Package className="h-4 w-4 text-muted-foreground" />
+                      <span className={isAvailable ? "text-green-600" : "text-destructive"}>
+                        {isAvailable ? "In Stock & Ready to Deliver" : "Out of Stock"}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="-mx-4 sm:mx-0 sm:hidden h-2 bg-muted/60" />
+                  <Separator className="hidden sm:block" />
+
+                  {isAliExpressProduct ? (
+                    <ShippingEstimator
+                      shipping={product.shipping}
+                      productPrice={currentPrice}
+                      currency={currentCurrency}
+                      variantId={selectedVariant?.id || product.variantId}
+                      productTitle={product.title}
+                      productImage={product.images[0]}
+                      aeProductId={product.aeProductId ?? product.id}
+                      aeSkuId={selectedVariant?.id}
+                      quantity={quantity}
+                      formatMoney={money.format}
+                    />
+                  ) : (
+                    <div className="rounded-2xl border border-border/70 bg-card/60 overflow-hidden">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-border/60">
+                        <div className="p-4 space-y-1">
+                          <p className="text-xs font-semibold text-muted-foreground">Processing</p>
+                          <p className="text-sm font-semibold">
+                            {product.shipping?.processingTime || DEFAULT_SHIPPING_INFO.processingTime}
+                          </p>
+                        </div>
+                        <div className="p-4 space-y-1">
+                          <p className="text-xs font-semibold text-muted-foreground">Delivery</p>
+                          <p className="text-sm font-semibold">
+                            {product.shipping?.deliveryTime || DEFAULT_SHIPPING_INFO.deliveryTime}
+                          </p>
+                        </div>
+                        <div className="p-4 space-y-1">
+                          <p className="text-xs font-semibold text-muted-foreground">Shipping fee</p>
+                          <p className="text-sm font-semibold">
+                            {product.shipping?.fee || DEFAULT_SHIPPING_INFO.fee}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
-
-              <div className="-mx-4 sm:mx-0 sm:hidden h-2 bg-muted/60" />
-              <Separator className="hidden sm:block" />
-
-              {product.user_id === 'shopify' ? (
-                <ShippingEstimator
-                  shipping={product.shipping}
-                  productPrice={currentPrice}
-                  currency={currentCurrency}
-                  variantId={selectedVariant?.id || product.variantId}
-                  productTitle={product.title}
-                  productImage={product.images[0]}
-                  cjVid={resolvedCjVid}
-                />
-              ) : (
-                <div className="rounded-2xl border border-border/70 bg-card/60 overflow-hidden">
-                  <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-border/60">
-                    <div className="p-4 space-y-1">
-                      <p className="text-xs font-semibold text-muted-foreground">Processing</p>
-                      <p className="text-sm font-semibold">{product.shipping?.processingTime || DEFAULT_SHIPPING_INFO.processingTime}</p>
-                    </div>
-                    <div className="p-4 space-y-1">
-                      <p className="text-xs font-semibold text-muted-foreground">Delivery</p>
-                      <p className="text-sm font-semibold">{product.shipping?.deliveryTime || DEFAULT_SHIPPING_INFO.deliveryTime}</p>
-                    </div>
-                    <div className="p-4 space-y-1">
-                      <p className="text-xs font-semibold text-muted-foreground">Shipping fee</p>
-                      <p className="text-sm font-semibold">{product.shipping?.fee || DEFAULT_SHIPPING_INFO.fee}</p>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-            </div>
             </div>
           </div>
-        </div>}
+        )}
 
-        {/* ───────── Desktop: unchanged — related products, then reviews,
-            each in their own always-visible section below the grid. ───────── */}
         {isDesktopLayout && relatedProducts.length > 0 && (
           <div className="mt-16 space-y-6">
             <h2 className="text-xl font-bold">You may also like</h2>
             <div className="md:grid md:grid-cols-4 md:gap-4">
               <div className="md:contents">
-                {relatedProducts.map((related) => (
+                {relatedForDisplay.map((related) => (
                   <div key={related.id} className="md:contents">
                     <ShopItemCard
                       product={related}
@@ -1489,26 +1683,21 @@ export function ProductDetail() {
         )}
 
         {isDesktopLayout && !isLoading && product && (
-          <ReviewSection productId={product.id} importedReviews={product.importedReviews} />
+          <ReviewSection
+            productId={product.id}
+            importedReviews={product.importedReviews}
+            supplierRating={product.aeRating}
+            supplierReviewCount={product.aeReviewCount}
+          />
         )}
 
-        {/* ───────── Mobile: "You may also like" now sits ABOVE the
-            description, and description/reviews are switched via tabs
-            (Description | Reviews), matching the reference layout. Gated
-            on !isDesktopLayout (rather than a CSS-only "md:hidden") so this
-            never mounts on desktop — avoids double-loading the related
-            product images and the showcase images below. ───────── */}
         {!isDesktopLayout && !isLoading && product && (
           <div className="mt-10 space-y-8">
             {relatedProducts.length > 0 && (
               <div className="space-y-4">
                 <h2 className="text-xl font-bold">You may also like</h2>
-                {/* Horizontal scroll row — each card a fixed width, snapping
-                    into place. -mx-4 + matching px-4 lets the row bleed to
-                    the screen edges while the first/last card still lines
-                    up with the page's normal content padding. */}
                 <div className="-mx-4 px-4 flex gap-3 overflow-x-auto snap-x snap-mandatory scroll-pl-4 [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
-                  {relatedProducts.map((related) => (
+                  {relatedForDisplay.map((related) => (
                     <div key={related.id} className="w-[42%] min-w-[150px] max-w-[190px] flex-shrink-0 snap-start">
                       <ShopItemCard
                         product={related}
@@ -1520,38 +1709,32 @@ export function ProductDetail() {
               </div>
             )}
 
-            {/* Description / Reviews tabs — both sections stay mounted;
-                tapping a tab just smooth-scrolls down to it, like a
-                same-page jump link, rather than swapping content out. */}
             <div className="space-y-0">
               <div className="flex items-center justify-between border-b border-border/60 pb-3">
                 <h2 className="text-base font-bold">{product.title}</h2>
-                {/* Tag-style pill container around the tab pair — light,
-                    transparent background with a thin border, same visual
-                    language as the outline Badge tags elsewhere on the page. */}
                 <div className="flex items-center gap-1 rounded-full border border-border/60 bg-transparent p-1">
                   <button
                     onClick={() => {
-                      setMobileInfoTab('description');
-                      mobileDescRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                      setMobileInfoTab("description");
+                      mobileDescRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
                     }}
                     className={`rounded-full px-3 py-1 text-xs transition-colors ${
-                      mobileInfoTab === 'description'
-                        ? 'font-bold text-foreground bg-muted'
-                        : 'font-medium text-muted-foreground'
+                      mobileInfoTab === "description"
+                        ? "font-bold text-foreground bg-muted"
+                        : "font-medium text-muted-foreground"
                     }`}
                   >
                     Description
                   </button>
                   <button
                     onClick={() => {
-                      setMobileInfoTab('reviews');
-                      mobileReviewsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                      setMobileInfoTab("reviews");
+                      mobileReviewsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
                     }}
                     className={`rounded-full px-3 py-1 text-xs transition-colors ${
-                      mobileInfoTab === 'reviews'
-                        ? 'font-bold text-foreground bg-muted'
-                        : 'font-medium text-muted-foreground'
+                      mobileInfoTab === "reviews"
+                        ? "font-bold text-foreground bg-muted"
+                        : "font-medium text-muted-foreground"
                     }`}
                   >
                     Reviews
@@ -1562,9 +1745,6 @@ export function ProductDetail() {
               <div ref={mobileDescRef} className="space-y-3 scroll-mt-4">
                 <ProductInfoSections key={product.id} html={product.description} />
 
-                {/* Product image showcase — phones only. Only one copy of
-                    this ever mounts (see the isDesktopLayout gate above it,
-                    and this whole block is itself gated on !isDesktopLayout). */}
                 {renderProductShowcase("mt-4")}
 
                 <div className="grid grid-cols-2 gap-4 text-sm pt-2">
@@ -1572,7 +1752,19 @@ export function ProductDetail() {
                     <Store className="h-4 w-4 text-muted-foreground" />
                     <div>
                       <p className="font-medium">Store</p>
-                      <p className="text-muted-foreground">{product.user_id === 'shopify' ? 'Verified Store' : 'Marketplace'}</p>
+                      <p className="text-muted-foreground">
+                        {isAliExpressProduct
+                          ? [
+                              product.storeName || "Verified Seller",
+                              product.storeScore ? `${product.storeScore.toFixed(1)}★` : null,
+                              !product.storeScore && product.storePositiveRate
+                                ? `${Math.round(product.storePositiveRate)}% positive`
+                                : null,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")
+                          : "Marketplace"}
+                      </p>
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
@@ -1585,11 +1777,14 @@ export function ProductDetail() {
                 </div>
               </div>
 
-              {/* Reviews — always rendered below the description, not
-                  conditionally swapped in. The "Reviews" tab above just
-                  scrolls the page down to this block. */}
               <div ref={mobileReviewsRef} className="mt-4 scroll-mt-4">
-                <ReviewSection productId={product.id} importedReviews={product.importedReviews} compact />
+                <ReviewSection
+                  productId={product.id}
+                  importedReviews={product.importedReviews}
+                  supplierRating={product.aeRating}
+                  supplierReviewCount={product.aeReviewCount}
+                  compact
+                />
               </div>
             </div>
           </div>
@@ -1613,13 +1808,12 @@ export function ProductDetail() {
             sm:data-[state=closed]:slide-out-to-left-1/2 sm:data-[state=closed]:slide-out-to-top-[48%] sm:data-[state=closed]:slide-out-to-bottom-0
           "
         >
-          {/* Drag-handle bar — bottom-sheet affordance, mobile only */}
           <div className="mx-auto mb-2 h-1.5 w-10 rounded-full bg-muted sm:hidden" />
 
           <AlertDialogHeader>
             <AlertDialogTitle>Report this listing</AlertDialogTitle>
             <AlertDialogDescription>
-              Help us keep Pexly safe. Tell us what's wrong with this product and our trust &amp; safety team will review it.
+              Help us keep Pexly safe. Tell us what&apos;s wrong with this product and our trust &amp; safety team will review it.
             </AlertDialogDescription>
           </AlertDialogHeader>
 
@@ -1627,32 +1821,46 @@ export function ProductDetail() {
             <RadioGroup value={reportReason} onValueChange={setReportReason} className="space-y-2">
               <div className="flex items-center gap-2">
                 <RadioGroupItem value="counterfeit" id="report-counterfeit" />
-                <Label htmlFor="report-counterfeit" className="font-normal cursor-pointer">Counterfeit or fake item</Label>
+                <Label htmlFor="report-counterfeit" className="font-normal cursor-pointer">
+                  Counterfeit or fake item
+                </Label>
               </div>
               <div className="flex items-center gap-2">
                 <RadioGroupItem value="prohibited" id="report-prohibited" />
-                <Label htmlFor="report-prohibited" className="font-normal cursor-pointer">Prohibited or illegal item</Label>
+                <Label htmlFor="report-prohibited" className="font-normal cursor-pointer">
+                  Prohibited or illegal item
+                </Label>
               </div>
               <div className="flex items-center gap-2">
                 <RadioGroupItem value="misleading" id="report-misleading" />
-                <Label htmlFor="report-misleading" className="font-normal cursor-pointer">Misleading description or images</Label>
+                <Label htmlFor="report-misleading" className="font-normal cursor-pointer">
+                  Misleading description or images
+                </Label>
               </div>
               <div className="flex items-center gap-2">
                 <RadioGroupItem value="scam" id="report-scam" />
-                <Label htmlFor="report-scam" className="font-normal cursor-pointer">Scam or fraudulent seller</Label>
+                <Label htmlFor="report-scam" className="font-normal cursor-pointer">
+                  Scam or fraudulent seller
+                </Label>
               </div>
               <div className="flex items-center gap-2">
                 <RadioGroupItem value="ip" id="report-ip" />
-                <Label htmlFor="report-ip" className="font-normal cursor-pointer">Intellectual property infringement</Label>
+                <Label htmlFor="report-ip" className="font-normal cursor-pointer">
+                  Intellectual property infringement
+                </Label>
               </div>
               <div className="flex items-center gap-2">
                 <RadioGroupItem value="other" id="report-other" />
-                <Label htmlFor="report-other" className="font-normal cursor-pointer">Other</Label>
+                <Label htmlFor="report-other" className="font-normal cursor-pointer">
+                  Other
+                </Label>
               </div>
             </RadioGroup>
 
             <div className="space-y-1.5">
-              <Label htmlFor="report-details" className="text-sm">Additional details (optional)</Label>
+              <Label htmlFor="report-details" className="text-sm">
+                Additional details (optional)
+              </Label>
               <Textarea
                 id="report-details"
                 value={reportDetails}
@@ -1672,7 +1880,6 @@ export function ProductDetail() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-
     </div>
   );
 }

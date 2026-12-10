@@ -1,16 +1,16 @@
 import { useEffect } from "react";
 import { initializeCountryPreferences } from "@/lib/country-preferences";
-import { getMarketCountry, setMarketCountry, MARKET_CHANGED_EVENT } from "@/lib/shopify-service";
+import { getMarketCountry, setMarketCountry, MARKET_CHANGED_EVENT } from "@/lib/aliexpress-service";
 
 export interface MarketCountry {
   code: string;
   region: string;
 }
 
-// Shopify's CountryCode input uses ISO 3166-1 alpha-2 country codes. Keep the
-// complete name lookup here. This is NOT a list of enabled Shopify markets:
-// shopifyService.getAvailableCountries validates real delivery availability.
-const SHOPIFY_COUNTRY_CODES = `
+// CountryCode input uses ISO 3166-1 alpha-2 country codes. Keep the
+// complete name lookup here. aliexpressService.getAvailableCountries validates
+// available delivery markets.
+const SHOP_COUNTRY_CODES = `
   AD AE AF AG AI AL AM AO AQ AS AT AU AW AX AZ
   BA BB BD BE BF BG BH BI BJ BL BM BN BO BQ BR BS BT BV BW BY BZ
   CA CC CD CF CG CH CI CK CL CM CN CO CR CU CV CW CX CY CZ
@@ -50,7 +50,7 @@ function countryCodeToName(code: string): string {
   return code;
 }
 
-export const SUPPORTED_MARKETS: MarketCountry[] = SHOPIFY_COUNTRY_CODES.map((code) => ({
+export const SUPPORTED_MARKETS: MarketCountry[] = SHOP_COUNTRY_CODES.map((code) => ({
   code,
   region: countryCodeToName(code),
 }));
@@ -91,7 +91,7 @@ export { getMarketCountry, setMarketCountry, MARKET_CHANGED_EVENT };
 /**
  * Lets a page/component refetch its own data when the market changes,
  * instead of the whole app doing a hard window.location.reload(). Usage:
- *   useMarketChangeListener(() => fetchShopifyProducts());
+ *   useMarketChangeListener(() => fetchShopProducts());
  */
 export function useMarketChangeListener(onChange: (countryCode: string) => void) {
   useEffect(() => {

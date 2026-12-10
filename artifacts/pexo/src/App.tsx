@@ -11,51 +11,108 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { ThemeProvider } from "@/components/theme-provider";
 import { AuthProvider, useAuth } from "@/lib/auth-context";
 import { EvmWalletProvider, useEvmWallet } from "@/lib/wallet-provider";
-import { CartProvider } from "@/hooks/use-shopify-cart";
+import { CartProvider } from "@/hooks/use-shop-cart";
+
+const LAZY_RELOAD_KEY = "pexly.lazy.reload_at";
+const LAZY_RELOAD_COOLDOWN_MS = 15_000;
+
+function isChunkLoadError(error: unknown): boolean {
+  const msg = error instanceof Error ? `${error.name} ${error.message}` : String(error ?? "");
+  return /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module|Outdated Optimize Dep|Loading chunk .* failed/i.test(
+    msg,
+  );
+}
+
+function trySinglePageReload(): boolean {
+  try {
+    const now = Date.now();
+    const last = Number(window.sessionStorage.getItem(LAZY_RELOAD_KEY) || "0");
+    if (!Number.isFinite(last) || now - last > LAZY_RELOAD_COOLDOWN_MS) {
+      window.sessionStorage.setItem(LAZY_RELOAD_KEY, String(now));
+      window.location.reload();
+      return true;
+    }
+  } catch {
+    // sessionStorage unavailable — avoid unguarded infinite reloads
+  }
+  return false;
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("vite:preloadError", (event) => {
+    event.preventDefault();
+    trySinglePageReload();
+  });
+}
+
+function lazyWithRetry<T extends React.ComponentType<any>>(
+  importer: () => Promise<{ default: T }>,
+): React.LazyExoticComponent<T> {
+  return lazy(async () => {
+    const delays = [250, 600];
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= delays.length; attempt++) {
+      try {
+        return await importer();
+      } catch (err) {
+        lastError = err;
+        if (attempt < delays.length && isChunkLoadError(err)) {
+          await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+          continue;
+        }
+        break;
+      }
+    }
+    if (isChunkLoadError(lastError) && trySinglePageReload()) {
+      return new Promise<{ default: T }>(() => {});
+    }
+    throw lastError;
+  });
+}
 
 // Deferred — invisible until triggered, no need to block initial paint
-const Toaster = lazy(() => import("@/components/ui/toaster").then(m => ({ default: m.Toaster })));
-const SonnerToaster = lazy(() => import("sonner").then(m => ({ default: m.Toaster })));
+const Toaster = lazyWithRetry(() => import("@/components/ui/toaster").then(m => ({ default: m.Toaster })));
+const SonnerToaster = lazyWithRetry(() => import("sonner").then(m => ({ default: m.Toaster })));
 import { AppHeader } from "@/components/app-header";
 import { PexlyFooter } from "@/components/pexly-footer";
-const LiveChatWidget = lazy(() =>
+const LiveChatWidget = lazyWithRetry(() =>
   import("@/components/live-chat/LiveChatWidget").then(m => ({ default: m.LiveChatWidget })),
 );
-const CookieConsent = lazy(() => import("@/components/cookie-consent").then(m => ({ default: m.CookieConsent })));
+const CookieConsent = lazyWithRetry(() => import("@/components/cookie-consent").then(m => ({ default: m.CookieConsent })));
 import { PageSkeleton, WalletPageSkeleton } from "@/components/page-skeleton";
-const PexlyHomepage = lazy(() => import("@/pages/current-html/home").then(m => ({ default: m.PexlyHomepage })));
-const PhysicalProductsExport = lazy(() => import("@/pages/current-html/physical-products").then(m => ({ default: m.PhysicalProductsExport })));
-const GiftCardsExport = lazy(() => import("@/pages/current-html/gift-cards").then(m => ({ default: m.GiftCardsExport })));
-const GiftCardsAllPage = lazy(() => import("@/pages/current-html/gift-cards-all").then(m => ({ default: m.GiftCardsAllPage })));
-const AboutUsExport = lazy(() => import("@/pages/current-html/about-us").then(m => ({ default: m.AboutUsExport })));
-const TeamsExport = lazy(() => import("@/pages/current-html/teams").then(m => ({ default: m.TeamsExport })));
-const CareerExport = lazy(() => import("@/pages/current-html/career").then(m => ({ default: m.CareerExport })));
-const BlogsExport = lazy(() => import("@/pages/current-html/blogs").then(m => ({ default: m.BlogsExport })));
-const VerifyEmail = lazy(() => import("@/pages/verify-email").then(m => ({ default: m.VerifyEmail })));
-const PrivacyPage = lazy(() => import("@/pages/legal-pages").then(m => ({ default: m.PrivacyPage })));
-const TermsPage = lazy(() => import("@/pages/legal-pages").then(m => ({ default: m.TermsPage })));
-const RefundPolicyPage = lazy(() => import("@/pages/legal-pages").then(m => ({ default: m.RefundPolicyPage })));
-const DisputeResolutionPage = lazy(() => import("@/pages/legal-pages").then(m => ({ default: m.DisputeResolutionPage })));
+const PexlyHomepage = lazyWithRetry(() => import("@/pages/current-html/home").then(m => ({ default: m.PexlyHomepage })));
+const PhysicalProductsExport = lazyWithRetry(() => import("@/pages/current-html/physical-products").then(m => ({ default: m.PhysicalProductsExport })));
+const GiftCardsExport = lazyWithRetry(() => import("@/pages/current-html/gift-cards").then(m => ({ default: m.GiftCardsExport })));
+const GiftCardsAllPage = lazyWithRetry(() => import("@/pages/current-html/gift-cards-all").then(m => ({ default: m.GiftCardsAllPage })));
+const AboutUsExport = lazyWithRetry(() => import("@/pages/current-html/about-us").then(m => ({ default: m.AboutUsExport })));
+const TeamsExport = lazyWithRetry(() => import("@/pages/current-html/teams").then(m => ({ default: m.TeamsExport })));
+const CareerExport = lazyWithRetry(() => import("@/pages/current-html/career").then(m => ({ default: m.CareerExport })));
+const BlogsExport = lazyWithRetry(() => import("@/pages/current-html/blogs").then(m => ({ default: m.BlogsExport })));
+const VerifyEmail = lazyWithRetry(() => import("@/pages/verify-email").then(m => ({ default: m.VerifyEmail })));
+const PrivacyPage = lazyWithRetry(() => import("@/pages/legal-pages").then(m => ({ default: m.PrivacyPage })));
+const TermsPage = lazyWithRetry(() => import("@/pages/legal-pages").then(m => ({ default: m.TermsPage })));
+const RefundPolicyPage = lazyWithRetry(() => import("@/pages/legal-pages").then(m => ({ default: m.RefundPolicyPage })));
+const DisputeResolutionPage = lazyWithRetry(() => import("@/pages/legal-pages").then(m => ({ default: m.DisputeResolutionPage })));
 
-const SignIn = lazy(() => import("@/pages/signin").then(m => ({ default: m.SignIn })));
-const SignUp = lazy(() => import("@/pages/signup").then(m => ({ default: m.SignUp })));
-const Wallet = lazy(() => import("@/pages/wallet"));
-const WalletToolsRouteProvider = lazy(() =>
+const SignIn = lazyWithRetry(() => import("@/pages/signin").then(m => ({ default: m.SignIn })));
+const SignUp = lazyWithRetry(() => import("@/pages/signup").then(m => ({ default: m.SignUp })));
+const Wallet = lazyWithRetry(() => import("@/pages/wallet"));
+const WalletToolsRouteProvider = lazyWithRetry(() =>
   import("@/lib/evm-wallet-provider").then(module => ({ default: module.WalletToolsRouteProvider })),
 );
-const MobileTopup = lazy(() => import("@/pages/mobile-topup"));
-const Support = lazy(() => import("@/pages/support"));
-const SupportArticle = lazy(() => import("@/pages/support-article"));
-const SupportCategory = lazy(() => import("@/pages/support-category"));
-const Contact = lazy(() => import("@/pages/contact"));
-const Checkout = lazy(() => import("@/pages/checkout").then(m => ({ default: m.Checkout })));
-const CheckoutPayCrypto = lazy(() => import("@/pages/checkout-pay-crypto").then(m => ({ default: m.CheckoutPayCrypto })));
-const GiftCardBrowse = lazy(() => import("@/pages/gift-card-browse").then(m => ({ default: m.GiftCardBrowse })));
-const GiftCardDetail = lazy(() => import("@/pages/gift-card-detail").then(m => ({ default: m.GiftCardDetail })));
-const SearchPage = lazy(() => import("@/pages/search").then(m => ({ default: m.SearchPage })));
-const ProductDetail = lazy(() => import("@/pages/product-detail").then(m => ({ default: m.ProductDetail })));
-const ShopCategories = lazy(() => import("@/pages/shop-categories").then(m => ({ default: m.ShopCategoriesPage })));
-const ShopCollection = lazy(() => import("@/pages/shop-collection").then(m => ({ default: m.ShopCollectionPage })));
+const MobileTopup = lazyWithRetry(() => import("@/pages/mobile-topup"));
+const Support = lazyWithRetry(() => import("@/pages/support"));
+const SupportArticle = lazyWithRetry(() => import("@/pages/support-article"));
+const SupportCategory = lazyWithRetry(() => import("@/pages/support-category"));
+const Contact = lazyWithRetry(() => import("@/pages/contact"));
+const Checkout = lazyWithRetry(() => import("@/pages/checkout").then(m => ({ default: m.Checkout })));
+const CheckoutPayCrypto = lazyWithRetry(() => import("@/pages/checkout-pay-crypto").then(m => ({ default: m.CheckoutPayCrypto })));
+const GiftCardBrowse = lazyWithRetry(() => import("@/pages/gift-card-browse").then(m => ({ default: m.GiftCardBrowse })));
+const GiftCardDetail = lazyWithRetry(() => import("@/pages/gift-card-detail").then(m => ({ default: m.GiftCardDetail })));
+const SearchPage = lazyWithRetry(() => import("@/pages/search").then(m => ({ default: m.SearchPage })));
+const ProductDetail = lazyWithRetry(() => import("@/pages/product-detail").then(m => ({ default: m.ProductDetail })));
+const ShopCategories = lazyWithRetry(() => import("@/pages/shop-categories").then(m => ({ default: m.ShopCategoriesPage })));
+const ShopCollection = lazyWithRetry(() => import("@/pages/shop-collection").then(m => ({ default: m.ShopCollectionPage })));
 import { GiftCardCartProvider } from "@/hooks/use-gift-card-cart";
 
 // ─── Route guard helpers ──────────────────────────────────────────────────────

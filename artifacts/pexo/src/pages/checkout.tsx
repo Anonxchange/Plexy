@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 import { useLocation } from "wouter";
 import { useAuth } from "@/lib/auth-context";
 import { useGiftCardCart } from "@/hooks/use-gift-card-cart";
+import { useCart as useShopCart } from "@/hooks/use-shop-cart";
 import { removeSavedTopup } from "@/hooks/use-topup-cart";
 import { toast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
@@ -203,7 +204,7 @@ function SectionTitle({ step, title, sub }: { step: number; title: string; sub?:
 }
 
 type PendingOrder = {
-  type: "topup" | "giftcard";
+  type: "topup" | "giftcard" | "shop";
   title: string;
   description: string;
   amount: number;
@@ -285,6 +286,7 @@ export function Checkout() {
   const { user, loading } = useAuth();
   const [, setLocation] = useLocation();
   const { clearCart, removePurchasedItems } = useGiftCardCart();
+  const { clearCart: clearShopCart } = useShopCart();
   const [activePayment, setActivePayment] = useState<PaymentMethod>("card");
   const [showOrderSummary, setShowOrderSummary] = useState(true);
   const [checkoutStep, setCheckoutStep] = useState<CheckoutStep>("contact");
@@ -369,7 +371,9 @@ export function Checkout() {
       else localStorage.removeItem("pexly_pending_order");
       // Remove only the purchased snapshot, never unrelated or newly added items.
       if (pendingOrder.metadata?.fromCart) {
-        if (Array.isArray(pendingOrder.metadata.cartItems)) {
+        if (pendingOrder.type === "shop") {
+          clearShopCart();
+        } else if (Array.isArray(pendingOrder.metadata.cartItems)) {
           removePurchasedItems(pendingOrder.metadata.cartItems);
         } else {
           clearCart(); // Legacy orders created before cart snapshots.
@@ -413,7 +417,7 @@ export function Checkout() {
       ? [pendingOrder.metadata.recipientPhone, pendingOrder.metadata.recipientCountryCode].filter(Boolean).join(" · ")
       : "")
       || pendingOrder.metadata?.accountNumber
-      || (cartItemCount > 1 ? `${cartItemCount} gift cards` : "")
+      || (cartItemCount > 1 ? `${cartItemCount} ${pendingOrder.type === "shop" ? "items" : "gift cards"}` : "")
       || (pendingOrder.metadata?.quantity > 1 ? `Qty: ${pendingOrder.metadata.quantity}` : "")
       || "";
 

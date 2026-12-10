@@ -4,7 +4,7 @@ import { PexlyLogo } from "@/components/pexly-logo";
 import { useAuth } from "@/lib/auth-context";
 import { useEvmWallet } from "@/lib/wallet-provider";
 import { Check, Search, ShoppingCart, User } from "@/components/header-icons";
-import { useCart } from "@/hooks/use-shopify-cart";
+import { useCart } from "@/hooks/use-shop-cart";
 import { useGiftCardCart } from "@/hooks/use-gift-card-cart";
 import { useTopupCart } from "@/hooks/use-topup-cart";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -31,7 +31,7 @@ import i18n from "@/lib/i18n";
 import "./app-header.css";
 import { OPEN_COUNTRY_MENU_EVENT, useCountryPreferences, type CountryScope as PreferenceScope } from "@/lib/country-preferences";
 import { useQuery } from "@tanstack/react-query";
-import { shopifyService } from "@/lib/shopify-service";
+import { aliexpressService } from "@/lib/aliexpress-service";
 import { isSupabaseConfigured } from "@/lib/supabase";
 import { CartSheet } from "@/components/shop/CartSheet";
 
@@ -120,11 +120,11 @@ export function AppHeader() {
   const [editingScope, setEditingScope] = useState<CountryScope | null>(null);
   const [countryBusy, setCountryBusy] = useState(false);
   const marketsQuery = useQuery({
-    queryKey: ["shopify-localization"],
-    queryFn: () => shopifyService.getAvailableCountries(),
+    queryKey: ["shop-localization"],
+    queryFn: () => aliexpressService.getAvailableCountries(),
     staleTime: 300_000,
     retry: false,
-    enabled: countryOpen && supabaseConfigured,
+    enabled: countryOpen,
   });
   const openCartFromUrl = new URLSearchParams(window.location.search).get("openCart") === "1";
   const cartItemCount =
@@ -152,7 +152,7 @@ export function AppHeader() {
           )?.flag ?? flagForCountry(displayedGiftCardCountry);
   const normalizedSearch = countrySearch.trim().toLocaleLowerCase();
   const filteredShopCountries = (marketsQuery.data ?? []).filter(country =>
-    `${country.region} ${country.code}`.toLocaleLowerCase().includes(normalizedSearch),
+    `${country.region} ${country.code} ${country.currency}`.toLocaleLowerCase().includes(normalizedSearch),
   );
   // Gift-card availability must not hide a country that may have top-ups.
   // Each digital provider checks availability for the shared selection.
@@ -211,7 +211,7 @@ export function AppHeader() {
     if (countryBusy) return;
     setCountryBusy(true);
     try {
-      await shopifyService.changeDeliveryCountry(countryCode);
+      await aliexpressService.changeDeliveryCountry(countryCode);
       closeCountryPicker();
     } catch (error) {
       const { toast } = await import("sonner");
@@ -380,7 +380,6 @@ export function AppHeader() {
                 />
                 <div className="px-country-options" role="group" aria-label="Available countries">
                   {pickerScope === "shop" ? (
-                    !supabaseConfigured ? <p className="px-country-empty" role="status">Live delivery markets are unavailable until the backend is connected.</p> :
                     marketsQuery.isLoading ? <p className="px-country-empty" role="status">Checking delivery markets…</p> :
                     marketsQuery.isError ? <div className="px-country-empty" role="alert">Delivery markets could not be verified. Your saved choice has not changed. <button type="button" onClick={() => void marketsQuery.refetch()}>Try again</button></div> :
                     filteredShopCountries.length > 0 ? filteredShopCountries.map(country => (

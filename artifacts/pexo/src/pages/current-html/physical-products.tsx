@@ -1,25 +1,28 @@
 import "./page-styles/physical-products.css";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useSearch } from "wouter";
 import { CurrentMarketingPage } from "@/components/marketing/current-marketing-page";
 import { Search, X, ChevronDown, SlidersHorizontal, ArrowUpDown, Check } from "@/lib/icons";
 import { ResponsivePickerModal } from "@/components/responsive-picker-modal";
 import {
-  shopifyService,
+  aliexpressService,
   formatPrice,
+  getMarketCountry,
   MARKET_CHANGED_EVENT,
-  type ShopifyProduct,
+  type AliExpressProduct,
   type ProductIndexItem,
-} from "@/lib/shopify-service";
+} from "@/lib/aliexpress-service";
 import {
   fetchAllCollections,
-  type ShopifyCollectionSummary,
+  type ShopCollectionSummary,
 } from "@/lib/shop-collections";
+import { extractAeProductId, fetchLiveAeProduct } from "@/lib/aliexpress-catalog";
+import { useCurrency } from "@/lib/currency";
 // Products are fetched 60 at a time; the button loads the next 60. No total count is shown anywhere.
 const PAGE_SIZE = 60;
 
 const SHOP_GRID_CSS = `
-.page-wrapper{overflow-x:clip}
+.page-wrapper{overflow-x:clip;background:#fff;color:#091e1c}
 .sp-all-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px 14px;margin-top:22px}
 @media(min-width:700px){.sp-all-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:26px 18px}}
 @media(min-width:1000px){.sp-all-grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
@@ -81,18 +84,26 @@ const SHOP_GRID_CSS = `
 .sp-masonry .sp-img.sp-real{position:relative;overflow:hidden;border-radius:6px;background:#f3f7f6;width:100%}
 .sp-masonry .sp-img.sp-real img.sp-real-img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
 .sp-masonry .sp-card h3{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:15px;font-weight:600;line-height:1.35;margin:10px 0 2px;color:#0c1111}
-.sp-masonry .sp-price{margin:0;font-size:15px;color:#464646;font-variant-numeric:tabular-nums}
-.sp-masonry .sp-price b{font-weight:400}
+.sp-rating{display:flex;align-items:center;gap:4px;margin:2px 0;font-size:12.5px;line-height:1.3;color:#464646;font-variant-numeric:tabular-nums}
+.sp-rating-star{color:#f59e0b;font-size:13px;line-height:1}
+.sp-rating-val{font-weight:600;color:#0c1111}
+.sp-rating-cnt{color:#6b7280;font-size:12px}
+.sp-disc-badge{position:absolute;top:6px;left:6px;z-index:2;background:#ef4444;color:#fff;font-size:10px;font-weight:700;padding:2px 6px;line-height:1}
+.sp-masonry .sp-price{margin:2px 0 0;font-size:15px;color:#0c1111;font-variant-numeric:tabular-nums;display:flex;flex-wrap:wrap;align-items:baseline;gap:6px}
+.sp-masonry .sp-price b{font-weight:700}
+.sp-price-now.is-disc{color:#f59e0b;font-weight:700}
+.sp-price-orig{color:#6b7280;font-size:12px;text-decoration:line-through;font-weight:400}
 .sp-masonry .sp-skel{width:100%;aspect-ratio:auto}
 @media(max-width:699px){
 .sp-masonry{width:100vw;margin-left:calc(50% - 50vw);gap:8px}
 .sp-mcol{gap:14px}
 .sp-masonry .sp-img.sp-real{border-radius:0}
-.sp-masonry .sp-card h3,.sp-masonry .sp-price{padding:0 8px}
+.sp-masonry .sp-card h3,.sp-masonry .sp-rating,.sp-masonry .sp-price{padding:0 8px}
 .sp-masonry .sp-card h3{margin-top:8px}
 }
 .tm-rail .sp-card h3{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:15px;font-weight:600;line-height:1.35;margin:10px 0 2px;color:#0c1111}
-.tm-rail .sp-price{margin:4px 0 0;font-size:15px;color:#464646;font-variant-numeric:tabular-nums}
+.tm-rail .sp-price{margin:4px 0 0;font-size:15px;color:#0c1111;font-variant-numeric:tabular-nums;display:flex;flex-wrap:wrap;align-items:baseline;gap:6px}
+.tm-rail .sp-price b{font-weight:700}
 .ed-foot{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-top:28px;padding:14px 0;border-top:1px solid #e3ebe9;font-size:13px;color:#464646}
 .sp-img.sp-real{position:relative;overflow:hidden;background:#f3f7f6}
 .sp-img.sp-real img.sp-real-img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
@@ -115,14 +126,14 @@ const SHOP_GRID_CSS = `
 `;
 
 // ---------------------------------------------------------------------------
-// Shop categories: Shopify Collections fetched dynamically from Storefront API
+// Shop categories: Collections fetched dynamically from catalog API
 // ---------------------------------------------------------------------------
 
-// getProducts' third argument is a Shopify search string, so a category has to be sent as a product_type filter.
+// Filter products by category when provided.
 function categoryQuery(name: string): string | undefined {
   const n = name.trim();
   if (!n) return undefined;
-  return 'product_type:"' + n.replace(/"/g, '\\"') + '"';
+  return n;
 }
 
 // Fisher-Yates shuffle: every page load / refresh shows products in a different order.
@@ -146,10 +157,20 @@ interface IndexStream {
 }
 
 const indexCache = new Map<string, IndexStream>();
-const cardCache = new Map<string, ShopifyProduct>();
+const cardCache = new Map<string, AliExpressProduct>();
 const cardInflight = new Map<string, Promise<void>>();
+let activeMarketCountry: string | undefined =
+  typeof window !== "undefined" ? getMarketCountry() : undefined;
 if (typeof window !== "undefined") {
-  window.addEventListener(MARKET_CHANGED_EVENT, () => {
+  window.addEventListener(MARKET_CHANGED_EVENT, (e: Event) => {
+    const nextCountry =
+      (e as CustomEvent<{ countryCode?: string }>).detail?.countryCode ?? getMarketCountry();
+    if (!activeMarketCountry) {
+      activeMarketCountry = nextCountry;
+      if (indexCache.size === 0 && cardCache.size === 0) return;
+    }
+    if (nextCountry && activeMarketCountry === nextCountry) return;
+    activeMarketCountry = nextCountry;
     indexCache.clear();
     cardCache.clear();
     cardInflight.clear();
@@ -194,7 +215,7 @@ function getIndexStream(query?: string): IndexStream {
     let isFirst = true;
     try {
       while (items.length < INDEX_CAP) {
-        const res = await shopifyService.getProductIndex(250, cursor, query);
+        const res = await aliexpressService.getProductIndex(250, cursor, query);
         // Abort cleanly if cache was cleared (e.g. market changed mid-stream).
         if (indexCache.get(key) !== stream) return;
         for (const it of res.items) {
@@ -238,6 +259,63 @@ function getIndexStream(query?: string): IndexStream {
   return stream;
 }
 
+const cardRepairAttempted = new Set<string>();
+const cardRepairListeners = new Set<() => void>();
+
+function resolvedPriceUsd(node: AliExpressProduct["node"]): number {
+  const minAmt = Number(node.priceRange?.minVariantPrice?.amount ?? 0);
+  if (Number.isFinite(minAmt) && minAmt > 0) return minAmt;
+  for (const edge of node.variants?.edges ?? []) {
+    const vAmt = Number(edge?.node?.price?.amount ?? 0);
+    if (Number.isFinite(vAmt) && vAmt > 0) return vAmt;
+  }
+  return 0;
+}
+
+function queueLivePriceRepair(products: AliExpressProduct[]) {
+  const country = getMarketCountry();
+  const candidates = products
+    .filter((p) => resolvedPriceUsd(p.node) <= 0 && !cardRepairAttempted.has(p.node.id))
+    .slice(0, 12);
+  if (candidates.length === 0) return;
+
+  for (const p of candidates) cardRepairAttempted.add(p.node.id);
+  const queue = [...candidates];
+  const workers = Array.from({ length: Math.min(2, queue.length) }, async () => {
+    while (queue.length > 0) {
+      const next = queue.shift();
+      if (!next) break;
+      try {
+        const live = await fetchLiveAeProduct(next.node.id, country);
+        if (!live) continue;
+        const liveMin = live.product.min_price_usd;
+        if (typeof liveMin === "number" && Number.isFinite(liveMin) && liveMin > 0) {
+          const cached = cardCache.get(next.node.id) ?? next;
+          const patched: AliExpressProduct = {
+            ...cached,
+            node: {
+              ...cached.node,
+              priceRange: {
+                minVariantPrice: { amount: liveMin.toFixed(2), currencyCode: "USD" },
+              },
+              compareAtPrice:
+                typeof live.product.compare_at_usd === "number" &&
+                live.product.compare_at_usd > liveMin
+                  ? { amount: live.product.compare_at_usd.toFixed(2), currencyCode: "USD" }
+                  : cached.node.compareAtPrice,
+            },
+          };
+          cardCache.set(next.node.id, patched);
+          cardRepairListeners.forEach((fn) => fn());
+        }
+      } catch {
+        // Leave unpriced card hidden if live fetch fails
+      }
+    }
+  });
+  void Promise.all(workers);
+}
+
 // Full card details for the given ids, fetched 100 at a time in parallel and deduplicated in-flight.
 async function fetchCards(ids: string[]): Promise<void> {
   const missing = ids.filter((id) => !cardCache.has(id));
@@ -253,10 +331,11 @@ async function fetchCards(ids: string[]): Promise<void> {
 
   for (let i = 0; i < toFetch.length; i += 100) {
     const batch = toFetch.slice(i, i + 100);
-    const job = shopifyService
+    const job = aliexpressService
       .getProductCards(batch)
       .then((got) => {
         for (const p of got) cardCache.set(p.node.id, p);
+        queueLivePriceRepair(got);
       })
       .finally(() => {
         for (const id of batch) cardInflight.delete(id);
@@ -268,7 +347,7 @@ async function fetchCards(ids: string[]): Promise<void> {
   await Promise.all(waitPromises);
 }
 
-// Category and search text combine into one Shopify search string (space = AND).
+// Category and search text combine into one query string.
 function buildQuery(category: string, search: string): string | undefined {
   const t = search.trim().replace(/["\\]/g, " ").replace(/\s+/g, " ");
   const parts = [t, categoryQuery(category)].filter(Boolean) as string[];
@@ -276,7 +355,7 @@ function buildQuery(category: string, search: string): string | undefined {
 }
 
 function useShopCollections() {
-  const [collections, setCollections] = useState<ShopifyCollectionSummary[]>([]);
+  const [collections, setCollections] = useState<ShopCollectionSummary[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -285,7 +364,7 @@ function useShopCollections() {
     const load = async () => {
       const current = ++request;
       setLoading(true);
-      const list = await fetchAllCollections().catch(() => [] as ShopifyCollectionSummary[]);
+      const list = await fetchAllCollections().catch(() => [] as ShopCollectionSummary[]);
       if (!alive || current !== request) return;
       setCollections(list);
       setLoading(false);
@@ -320,7 +399,7 @@ function SearchBar({ value, onSearch }: { value: string; onSearch: (q: string) =
             type={"search"}
             value={text}
             onChange={(e) => setText(e.target.value)}
-            placeholder={"Search products"}
+            placeholder={"Search any product or paste a product link"}
             aria-label={"Search products"}
             enterKeyHint={"search"}
           />
@@ -429,7 +508,12 @@ function ShopAllProducts({
   const [minPrice, setMinPrice] = useState<number | null>(null);
   const [maxPrice, setMaxPrice] = useState<number | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [liveItems, setLiveItems] = useState<AliExpressProduct[]>([]);
+  const [livePage, setLivePage] = useState(1);
+  const [liveHasMore, setLiveHasMore] = useState(false);
+  const [liveLoading, setLiveLoading] = useState(false);
   const colCount = useColumnCount();
+  const money = useCurrency();
 
   // A new search always starts on best match.
   useEffect(() => {
@@ -441,16 +525,18 @@ function ShopAllProducts({
 
   // Order across the catalog loaded so far (shuffled incrementally so already-visible cards never jump).
   const ordered = useMemo(() => {
-    const list = index.filter(
-      (it) => !excludeIds.has(it.id)
-        && (minPrice === null || it.price >= minPrice)
-        && (maxPrice === null || it.price <= maxPrice),
-    );
+    const list = index.filter((it) => {
+      if (excludeIds.has(it.id)) return false;
+      const displayPrice = money.convert(it.price);
+      if (minPrice !== null && displayPrice < minPrice) return false;
+      if (maxPrice !== null && displayPrice > maxPrice) return false;
+      return true;
+    });
     if (sort === "new") list.sort((a, b) => b.createdAt - a.createdAt);
     else if (sort === "low") list.sort((a, b) => a.price - b.price);
     else if (sort === "high") list.sort((a, b) => b.price - a.price);
     return list;
-  }, [index, sort, excludeIds, minPrice, maxPrice]);
+  }, [index, sort, excludeIds, minPrice, maxPrice, money.convert]);
 
   const visibleIds = useMemo(() => ordered.slice(0, count).map((it) => it.id), [ordered, count]);
   const hasMore = ordered.length > count || !indexDone;
@@ -469,16 +555,56 @@ function ShopAllProducts({
     return () => { alive = false; };
   }, [visibleIds, indexLoading, waitForIds]);
 
+  useEffect(() => {
+    const bump = () => setCardsTick((t) => t + 1);
+    cardRepairListeners.add(bump);
+    return () => {
+      cardRepairListeners.delete(bump);
+    };
+  }, []);
+
   const shown = useMemo(
-    () => visibleIds.map((id) => cardCache.get(id)).filter((p): p is ShopifyProduct => Boolean(p)),
+    () =>
+      visibleIds
+        .map((id) => cardCache.get(id))
+        .filter((p): p is AliExpressProduct => Boolean(p) && resolvedPriceUsd(p!.node) > 0),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [visibleIds, cardsTick],
   );
-  const loading = indexLoading || waitForIds || (cardsLoading && shown.length === 0);
+
+  const combinedShown = useMemo(() => {
+    if (!search.trim() || liveItems.length === 0) return shown;
+    const seenIds = new Set(shown.map((p) => p.node.id));
+    const filteredLive = liveItems.filter((p) => {
+      if (seenIds.has(p.node.id)) return false;
+      const usd = Number(p.node.priceRange?.minVariantPrice?.amount ?? 0);
+      const displayPrice = money.convert(usd);
+      if (minPrice !== null && displayPrice < minPrice) return false;
+      if (maxPrice !== null && displayPrice > maxPrice) return false;
+      return true;
+    });
+    const merged = [...shown, ...filteredLive];
+    if (sort === "low") {
+      merged.sort(
+        (a, b) =>
+          Number(a.node.priceRange?.minVariantPrice?.amount ?? 0) -
+          Number(b.node.priceRange?.minVariantPrice?.amount ?? 0),
+      );
+    } else if (sort === "high") {
+      merged.sort(
+        (a, b) =>
+          Number(b.node.priceRange?.minVariantPrice?.amount ?? 0) -
+          Number(a.node.priceRange?.minVariantPrice?.amount ?? 0),
+      );
+    }
+    return merged;
+  }, [shown, liveItems, search, minPrice, maxPrice, money.convert, sort]);
+
+  const loading = indexLoading || waitForIds || ((cardsLoading || liveLoading) && combinedShown.length === 0);
 
   const cols = useMemo(() => {
-    const out = Array.from({ length: colCount }, () => ({ h: 0, items: [] as { p: ShopifyProduct; r: number }[] }));
-    for (const p of shown) {
+    const out = Array.from({ length: colCount }, () => ({ h: 0, items: [] as { p: AliExpressProduct; r: number }[] }));
+    for (const p of combinedShown) {
       const r = photoRatio(p.node);
       let target = out[0];
       for (const c of out) if (c.h < target.h) target = c;
@@ -486,7 +612,7 @@ function ShopAllProducts({
       target.h += r + 0.45;
     }
     return out;
-  }, [shown, colCount]);
+  }, [combinedShown, colCount]);
 
   const query = useMemo(() => buildQuery(category, search), [category, search]);
 
@@ -541,14 +667,88 @@ function ShopAllProducts({
     setReloadNonce((n) => n + 1);
   }, [query]);
 
-  // Reload when the visitor switches market/country so prices stay correct.
+  const marketRef = useRef<string | undefined>(getMarketCountry());
+  const indexStateRef = useRef({ len: 0, loading: true });
+  indexStateRef.current = { len: index.length, loading: indexLoading };
+
+  // Reload only when the visitor switches to a different market/country after initial load.
   useEffect(() => {
-    const onMarket = () => { setReloadNonce((n) => n + 1); };
+    const onMarket = (e: Event) => {
+      const nextCountry =
+        (e as CustomEvent<{ countryCode?: string }>).detail?.countryCode ?? getMarketCountry();
+      if (!marketRef.current && indexStateRef.current.len === 0 && indexStateRef.current.loading) {
+        marketRef.current = nextCountry;
+        return;
+      }
+      if (nextCountry && marketRef.current === nextCountry) return;
+      marketRef.current = nextCountry;
+      setReloadNonce((n) => n + 1);
+    };
     window.addEventListener(MARKET_CHANGED_EVENT, onMarket);
     return () => window.removeEventListener(MARKET_CHANGED_EVENT, onMarket);
   }, []);
 
-  const loadMore = () => setCount((c) => c + PAGE_SIZE);
+  // Live AliExpress keyword search fallback/expansion whenever the visitor searches
+  useEffect(() => {
+    const term = search.trim();
+    if (term.length < 2) {
+      setLiveItems([]);
+      setLivePage(1);
+      setLiveHasMore(false);
+      setLiveLoading(false);
+      return;
+    }
+
+    const ac = new AbortController();
+    setLiveItems([]);
+    setLivePage(1);
+    setLiveHasMore(false);
+    setLiveLoading(true);
+
+    aliexpressService
+      .searchLiveProducts(term, 1, ac.signal)
+      .then((res) => {
+        if (ac.signal.aborted) return;
+        setLiveItems(res.products);
+        setLiveHasMore(res.hasMore);
+      })
+      .catch(() => {
+        if (!ac.signal.aborted) {
+          setLiveItems([]);
+          setLiveHasMore(false);
+        }
+      })
+      .finally(() => {
+        if (!ac.signal.aborted) setLiveLoading(false);
+      });
+
+    return () => ac.abort();
+  }, [search, reloadNonce]);
+
+  const loadMore = () => {
+    if (ordered.length > count || !indexDone) {
+      setCount((c) => c + PAGE_SIZE);
+    }
+    const term = search.trim();
+    if (term.length >= 2 && liveHasMore && !liveLoading) {
+      const nextPage = livePage + 1;
+      setLiveLoading(true);
+      aliexpressService
+        .searchLiveProducts(term, nextPage)
+        .then((res) => {
+          setLivePage(nextPage);
+          setLiveHasMore(res.hasMore);
+          setLiveItems((prev) => {
+            const seen = new Set(prev.map((p) => p.node.id));
+            return [...prev, ...res.products.filter((p) => !seen.has(p.node.id))];
+          });
+        })
+        .catch(() => {
+          setLiveHasMore(false);
+        })
+        .finally(() => setLiveLoading(false));
+    }
+  };
 
   const parsePrice = (v: string) => {
     const n = Number(v.replace(/,/g, "").trim());
@@ -736,7 +936,23 @@ function ShopAllProducts({
                   {col.items.map(({ p, r }) => {
                     const node = p.node;
                     const img = node.images?.edges?.[0]?.node;
-                    const price = node.priceRange?.minVariantPrice;
+                    const minPriceObj = node.priceRange?.minVariantPrice;
+                    const rawMinNum = Number(minPriceObj?.amount ?? 0);
+                    const variantPriceObj =
+                      !Number.isFinite(rawMinNum) || rawMinNum <= 0
+                        ? node.variants?.edges?.find((v) => Number(v?.node?.price?.amount) > 0)?.node?.price
+                        : undefined;
+                    const price = variantPriceObj ?? minPriceObj;
+                    const comparePrice = node.compareAtPrice;
+                    const priceNum = Number(price?.amount ?? 0);
+                    const compareNum = Number(comparePrice?.amount ?? 0);
+                    const disc =
+                      Number.isFinite(compareNum) &&
+                      Number.isFinite(priceNum) &&
+                      priceNum > 0 &&
+                      compareNum > priceNum
+                        ? Math.round(((compareNum - priceNum) / compareNum) * 100)
+                        : null;
                     const href = `/shop/product/${node.handle}`;
                     return (
                       <article key={node.id} className={"sp-card"}>
@@ -745,11 +961,38 @@ function ShopAllProducts({
                             {img?.url ? (
                               <img className={"sp-real-img"} src={img.url} alt={img.altText || node.title} loading={"lazy"} />
                             ) : null}
+                            {disc && disc > 0 ? (
+                              <span className={"sp-disc-badge"}>{`-${disc}%`}</span>
+                            ) : null}
                           </div>
                           <h3>{node.title}</h3>
-                          <p className={"sp-price"}>
-                            <b>{price ? formatPrice(price.amount, price.currencyCode) : ""}</b>
-                          </p>
+                          {node.rating != null && node.rating > 0 ? (
+                            <p className={"sp-rating"} aria-label={`Rated ${node.rating.toFixed(1)} out of 5`}>
+                              <span className={"sp-rating-star"} aria-hidden="true">{"★"}</span>
+                              <span className={"sp-rating-val"}>{node.rating.toFixed(1)}</span>
+                              {node.reviewCount != null && node.reviewCount > 0 ? (
+                                <span className={"sp-rating-cnt"}>
+                                  {`(${node.reviewCount >= 1000 ? `${(node.reviewCount / 1000).toFixed(1)}k` : node.reviewCount})`}
+                                </span>
+                              ) : null}
+                            </p>
+                          ) : null}
+                          {price && Number.isFinite(priceNum) && priceNum > 0 ? (
+                            <p className={"sp-price"}>
+                              <b className={disc && disc > 0 ? "sp-price-now is-disc" : "sp-price-now"}>
+                                {price.currencyCode === "USD"
+                                  ? money.format(priceNum)
+                                  : formatPrice(price.amount, price.currencyCode)}
+                              </b>
+                              {disc && disc > 0 && comparePrice ? (
+                                <s className={"sp-price-orig"}>
+                                  {comparePrice.currencyCode === "USD"
+                                    ? money.format(compareNum)
+                                    : formatPrice(comparePrice.amount, comparePrice.currencyCode)}
+                                </s>
+                              ) : null}
+                            </p>
+                          ) : null}
                         </a>
                       </article>
                     );
@@ -758,19 +1001,19 @@ function ShopAllProducts({
               ))}
           </div>
 
-          {error ? (
+          {error && combinedShown.length === 0 ? (
             <p className={"sp-note"}>
               {error + " "}
               <button type={"button"} onClick={() => loadFirst()}>{"Try again"}</button>
             </p>
-          ) : !loading && ordered.length === 0 ? (
+          ) : !loading && combinedShown.length === 0 ? (
             <p className={"sp-note"}>{activeFilters ? "No products match your filters." : search ? "No products match your search." : category ? "No products found in this category yet." : "No products available right now."}</p>
           ) : null}
 
-          {!loading && hasMore ? (
+          {!loading && (hasMore || liveHasMore) ? (
             <div className={"sp-more-wrap"}>
-              <button type={"button"} className={"sp-more"} onClick={loadMore} disabled={cardsLoading}>
-                {cardsLoading ? "Loading…" : "Load more"}
+              <button type={"button"} className={"sp-more"} onClick={loadMore} disabled={cardsLoading || liveLoading}>
+                {cardsLoading || liveLoading ? "Loading…" : "Load more"}
               </button>
             </div>
           ) : null}
@@ -797,12 +1040,23 @@ type RailProduct = {
   alt: string;
   amountRaw: any;
   currency: string;
+  compareAmountRaw?: any;
+  compareCurrency?: string;
   createdAt?: number;
+  rating?: number | null;
+  reviewCount?: number | null;
 };
 
-function toRail(p: ShopifyProduct): RailProduct {
+function toRail(p: AliExpressProduct): RailProduct {
   const n: any = p.node;
-  const price = n.priceRange?.minVariantPrice;
+  const minPriceObj = n.priceRange?.minVariantPrice;
+  const rawMinNum = Number(minPriceObj?.amount ?? 0);
+  const variantPriceObj =
+    !Number.isFinite(rawMinNum) || rawMinNum <= 0
+      ? n.variants?.edges?.find((v: any) => Number(v?.node?.price?.amount) > 0)?.node?.price
+      : undefined;
+  const price = variantPriceObj ?? minPriceObj;
+  const compare = n.compareAtPrice;
   const created = n.createdAt ? Date.parse(n.createdAt) : NaN;
   const img = n.images?.edges?.[0]?.node;
   return {
@@ -813,7 +1067,11 @@ function toRail(p: ShopifyProduct): RailProduct {
     alt: img?.altText || n.title,
     amountRaw: price?.amount,
     currency: price?.currencyCode || "USD",
+    compareAmountRaw: compare?.amount,
+    compareCurrency: compare?.currencyCode || price?.currencyCode || "USD",
     createdAt: Number.isNaN(created) ? undefined : created,
+    rating: typeof n.rating === "number" && n.rating > 0 ? n.rating : null,
+    reviewCount: typeof n.reviewCount === "number" && n.reviewCount > 0 ? n.reviewCount : null,
   };
 }
 
@@ -822,6 +1080,9 @@ function useJustIn() {
   const [reservedIds, setReservedIds] = useState<Set<string>>(NO_IDS);
   const [idsReady, setIdsReady] = useState(false);
   const [loading, setLoading] = useState(true);
+  const marketRef = useRef<string | undefined>(getMarketCountry());
+  const stateRef = useRef({ len: 0, loading: true });
+  stateRef.current = { len: items.length, loading };
 
   useEffect(() => {
     let alive = true;
@@ -833,6 +1094,7 @@ function useJustIn() {
       try {
         const firstPage = await getIndexStream(undefined).firstPage;
         if (!alive || current !== request) return;
+        marketRef.current = getMarketCountry();
         // Pick from page 1 immediately so ShopAllProducts can fetch its 60 cards in parallel.
         const ids = shuffle(firstPage.map((it) => it.id)).slice(0, JUST_IN_COUNT + 6);
         setReservedIds(new Set(ids));
@@ -841,9 +1103,9 @@ function useJustIn() {
         if (!alive || current !== request) return;
         const picked = ids
           .map((id) => cardCache.get(id))
-          .filter((p): p is ShopifyProduct => Boolean(p))
+          .filter((p): p is AliExpressProduct => Boolean(p))
           .map(toRail)
-          .filter((p) => p.img)
+          .filter((p) => p.img && Number(p.amountRaw) > 0)
           .slice(0, JUST_IN_COUNT);
         setItems(picked);
       } catch {
@@ -856,11 +1118,22 @@ function useJustIn() {
         if (alive && current === request) setLoading(false);
       }
     };
-    load();
-    window.addEventListener(MARKET_CHANGED_EVENT, load);
+    const onMarket = (e: Event) => {
+      const nextCountry =
+        (e as CustomEvent<{ countryCode?: string }>).detail?.countryCode ?? getMarketCountry();
+      if (!marketRef.current && stateRef.current.len === 0 && stateRef.current.loading) {
+        marketRef.current = nextCountry;
+        return;
+      }
+      if (nextCountry && marketRef.current === nextCountry) return;
+      marketRef.current = nextCountry;
+      void load();
+    };
+    void load();
+    window.addEventListener(MARKET_CHANGED_EVENT, onMarket);
     return () => {
       alive = false;
-      window.removeEventListener(MARKET_CHANGED_EVENT, load);
+      window.removeEventListener(MARKET_CHANGED_EVENT, onMarket);
     };
   }, []);
 
@@ -871,6 +1144,7 @@ const JUST_IN_COUNT = 12;
 const NO_IDS: Set<string> = new Set();
 
 function JustInRail({ list, loading }: { list: RailProduct[]; loading: boolean }) {
+  const money = useCurrency();
   if (!loading && list.length === 0) return null;
 
   return (
@@ -884,17 +1158,57 @@ function JustInRail({ list, loading }: { list: RailProduct[]; loading: boolean }
           <div className={"sp-row tm-rail"}>
             {loading
               ? Array.from({ length: 6 }).map((_, i) => <div key={i} className={"sp-skel sp-skel-sq"}></div>)
-              : list.map((p) => (
+              : list.map((p) => {
+                const priceNum = Number(p.amountRaw || 0);
+                const compareNum = Number(p.compareAmountRaw || 0);
+                const disc =
+                  Number.isFinite(compareNum) &&
+                  Number.isFinite(priceNum) &&
+                  priceNum > 0 &&
+                  compareNum > priceNum
+                    ? Math.round(((compareNum - priceNum) / compareNum) * 100)
+                    : null;
+                return (
                 <article key={p.id} className={"sp-card"}>
                   <a className={"sp-card-link"} href={"/shop/product/" + p.handle}>
                     <div className={"sp-img sp-real"}>
                       <img className={"sp-real-img"} src={p.img} alt={p.alt} loading={"lazy"} />
+                      {disc && disc > 0 ? (
+                        <span className={"sp-disc-badge"}>{`-${disc}%`}</span>
+                      ) : null}
                     </div>
                     <h3>{p.title}</h3>
-                    <p className={"tm-price"}>{formatPrice(p.amountRaw, p.currency as any)}</p>
+                    {p.rating != null && p.rating > 0 ? (
+                      <p className={"sp-rating"} aria-label={`Rated ${p.rating.toFixed(1)} out of 5`}>
+                        <span className={"sp-rating-star"} aria-hidden="true">{"★"}</span>
+                        <span className={"sp-rating-val"}>{p.rating.toFixed(1)}</span>
+                        {p.reviewCount != null && p.reviewCount > 0 ? (
+                          <span className={"sp-rating-cnt"}>
+                            {`(${p.reviewCount >= 1000 ? `${(p.reviewCount / 1000).toFixed(1)}k` : p.reviewCount})`}
+                          </span>
+                        ) : null}
+                      </p>
+                    ) : null}
+                    {Number.isFinite(priceNum) && priceNum > 0 ? (
+                      <p className={"sp-price"}>
+                        <b className={disc && disc > 0 ? "sp-price-now is-disc" : "sp-price-now"}>
+                          {p.currency === "USD"
+                            ? money.format(priceNum)
+                            : formatPrice(p.amountRaw, p.currency as any)}
+                        </b>
+                        {disc && disc > 0 ? (
+                          <s className={"sp-price-orig"}>
+                            {(p.compareCurrency || p.currency) === "USD"
+                              ? money.format(compareNum)
+                              : formatPrice(p.compareAmountRaw, (p.compareCurrency || p.currency) as any)}
+                          </s>
+                        ) : null}
+                      </p>
+                    ) : null}
                   </a>
                 </article>
-              ))}
+                );
+              })}
           </div>
         </div>
       </div>
@@ -914,6 +1228,11 @@ export function PhysicalProductsExport() {
 
   const handleSearch = useCallback(
     (q: string) => {
+      const aeId = extractAeProductId(q);
+      if (aeId) {
+        setLocation(`/shop/product/${encodeURIComponent(aeId)}`);
+        return;
+      }
       setSearch(q);
       setLocation(q ? `/shop?q=${encodeURIComponent(q)}` : "/shop");
     },
