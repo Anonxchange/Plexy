@@ -1,0 +1,57 @@
+name: Apply AliExpress shop changes
+'on':
+  workflow_dispatch: {}
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out Plexy
+        uses: actions/checkout@v4
+      - name: Download and verify the selected files
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/aliexpress.zip"
+          curl --fail --location --silent --show-error --retry 3 'https://id-preview--31897b4a-c6dc-4c2c-a48f-3fed6d120a7c.lovable.app/__l5e/assets-v1/837f0b51-08e1-4c59-b791-c7e1d411fdc4/plexy-aliexpress-only.zip' -o "$archive"
+          echo 'a60ab43a5066e06d56708cabb9c5187ec2f8debd2c2ca61975cff8abb57c668e  '"$archive" | sha256sum --check
+          python3 - "$archive" <<'PY'
+          import stat
+          import sys
+          import zipfile
+
+          with zipfile.ZipFile(sys.argv[1]) as archive:
+              files = [item for item in archive.infolist() if not item.is_dir()]
+              if len(files) != 34:
+                  raise SystemExit(f"Expected 34 selected files, found {len(files)}")
+              names = set()
+              for item in files:
+                  name = item.filename
+                  parts = name.split("/")
+                  mode = item.external_attr >> 16
+                  if name.startswith("/") or "\\" in name or ".." in parts:
+                      raise SystemExit(f"Unsafe ZIP path: {name}")
+                  if not name.startswith("artifacts/pexo/"):
+                      raise SystemExit(f"Unexpected path outside Pexo: {name}")
+                  if name in names:
+                      raise SystemExit(f"Duplicate path: {name}")
+                  if stat.S_ISLNK(mode):
+                      raise SystemExit(f"Symlink not allowed: {name}")
+                  names.add(name)
+              archive.extractall(".")
+          PY
+      - name: Commit selected files and remove this temporary workflow
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -f .github/workflows/apply-aliexpress-changes.yml
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A artifacts/pexo .github/workflows/apply-aliexpress-changes.yml
+          if git diff --cached --quiet; then
+            echo 'No selected files differ from Plexy; nothing to commit.'
+            exit 0
+          fi
+          git commit -m 'Apply AliExpress physical shop updates'
+          git push origin HEAD:main
