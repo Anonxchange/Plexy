@@ -8,6 +8,8 @@ import {
   createSupabaseCheckoutOrder,
   isSupabaseConfigured,
 } from '../lib/supabaseCheckout';
+import { getCountryPreferences } from '../lib/country-preferences';
+import { countryToCurrency } from '../lib/currency';
 
 export { COUNTRY_LIST, CURRENCY_META };
 export type { CountryDefinition };
@@ -45,24 +47,35 @@ export function resolveInitialRegionAndCurrency(): {
   const params = new URLSearchParams(window.location.search);
   const rawCountry = (params.get('country') ?? params.get('region') ?? '').trim();
   const rawCurrency = (params.get('currency') ?? '').trim().toUpperCase();
+  const preferredCountry = getCountryPreferences().delivery?.country?.trim();
 
   let country: CountryName = 'Nigeria';
-  if (rawCountry) {
-    const upper = rawCountry.toUpperCase();
+  let countryIso = '';
+  const countryInput = rawCountry || preferredCountry || '';
+  if (countryInput) {
+    const upper = countryInput.toUpperCase();
     if (COUNTRY_BY_ISO[upper]) {
       country = COUNTRY_BY_ISO[upper].name;
+      countryIso = upper;
     } else {
       const matched = COUNTRY_LIST.find(
-        (c) => c.name.toLowerCase() === rawCountry.toLowerCase()
+        (c) => c.name.toLowerCase() === countryInput.toLowerCase()
       );
-      if (matched) country = matched.name;
+      if (matched) {
+        country = matched.name;
+        countryIso = matched.iso;
+      }
     }
   }
 
-  const currency: CurrencyCode =
+  const inferredCurrency = countryIso ? countryToCurrency(countryIso) : '';
+  const currency: CurrencyCode = (
     rawCurrency in CURRENCY_META
       ? rawCurrency
-      : REGION_BY_COUNTRY[country]?.defaultCurrency ?? 'NGN';
+      : inferredCurrency in CURRENCY_META
+        ? inferredCurrency
+        : REGION_BY_COUNTRY[country]?.defaultCurrency ?? 'NGN'
+  );
 
   return { country, currency };
 }

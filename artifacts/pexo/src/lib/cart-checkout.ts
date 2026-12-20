@@ -1,6 +1,7 @@
 import { getLocalizedCheckoutPath } from "@/lib/checkout-navigation";
 import { getExchangeRates } from "@/lib/crypto-prices";
 import { CURRENCY_META } from "@/data/countries";
+import { getMarketCountry } from "@/lib/aliexpress-service";
 import type { GiftCardCartItem } from "@/hooks/use-gift-card-cart";
 import type { SavedTopup } from "@/hooks/use-topup-cart";
 
@@ -59,6 +60,8 @@ function openPhysicalCheckout(order: CartPendingOrder): void {
   sessionStorage.setItem(PHYSICAL_CHECKOUT_STORAGE_KEY, JSON.stringify(physicalItems));
   const url = new URL("/checkout/physical", window.location.origin);
   url.searchParams.set("currency", currency);
+  const marketCountry = getMarketCountry();
+  if (marketCountry) url.searchParams.set("country", marketCountry);
   window.location.assign(url.pathname + url.search);
 }
 
