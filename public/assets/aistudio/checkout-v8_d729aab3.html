@@ -1,0 +1,508 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Checkout</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--ink:#0b1210;--sub:#56625d;--faint:#8a9690;--acc:#0a7a5c;--acc2:#0d9b73;--err:#b42318;
+--glass:#fff;--glass-hi:#f3faf7;--edge:rgba(11,18,16,.09);--hair:rgba(11,18,16,.08);
+--f:"Geist",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;--r:14px}
+*{box-sizing:border-box}
+html{background:#fff}
+body{margin:0;min-height:100vh;color:var(--ink);font:15px/1.45 var(--f);-webkit-font-smoothing:antialiased;letter-spacing:-.005em;position:relative;overflow-x:hidden;background:#fff}
+.shell{position:relative;z-index:1;max-width:1120px;margin:0 auto;padding:calc(20px + env(safe-area-inset-top)) 18px calc(48px + env(safe-area-inset-bottom));display:grid;gap:20px;grid-template-columns:minmax(0,1fr)}
+header{display:flex;justify-content:space-between;align-items:center;padding:4px 4px 8px}
+.brand{display:flex;gap:10px;align-items:center;font-weight:700;font-size:17px;letter-spacing:-.02em}
+.brand svg{width:28px;height:28px}
+.secure{display:flex;gap:6px;align-items:center;color:var(--sub);font-size:13px;background:var(--glass);border:1px solid var(--edge);border-radius:99px;padding:6px 12px;-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px)}
+.secure svg{width:14px;height:14px}
+.glass{background:var(--glass);border:1px solid var(--edge);border-radius:24px;box-shadow:0 1px 0 #fff inset,0 24px 48px -28px rgba(11,18,16,.18),0 2px 6px rgba(11,18,16,.04);-webkit-backdrop-filter:blur(26px) saturate(170%);backdrop-filter:blur(26px) saturate(170%)}
+@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){.glass,.secure{background:rgba(255,255,255,.94)}}
+.form{padding:8px 22px}
+section{padding:24px 0;border-bottom:1px solid var(--hair)}
+section:last-child{border:0}
+h2{font-size:17px;font-weight:600;margin:0 0 4px;letter-spacing:-.015em}
+.lede{color:var(--sub);margin:0 0 16px;font-size:14px}
+.g{display:grid;gap:12px}.g2{grid-template-columns:1fr 1fr}
+.fld{position:relative}
+.fld label{display:block;font-size:13px;font-weight:500;color:var(--sub);margin-bottom:6px}
+.fld input,.fld select{width:100%;height:46px;border:1px solid rgba(11,18,16,.12);border-radius:12px;background:#fff;color:var(--ink);font:inherit;padding:0 14px;outline:0;appearance:none;-webkit-appearance:none;transition:border-color .15s,box-shadow .15s,background .15s;box-shadow:0 1px 2px rgba(11,18,16,.04) inset}
+.fld input:hover,.fld select:hover{background:rgba(255,255,255,.9)}
+.fld input:focus,.fld select:focus{background:#fff;border-color:var(--acc2);box-shadow:0 0 0 4px rgba(13,155,115,.15)}
+.fld.sel:after{content:"";position:absolute;right:16px;bottom:17px;width:6px;height:6px;border:solid var(--sub);border-width:0 1.5px 1.5px 0;transform:rotate(45deg);pointer-events:none}
+.fld .e{display:none;color:var(--err);font-size:12.5px;margin-top:5px}
+.fld.bad input{border-color:var(--err);box-shadow:0 0 0 4px rgba(180,35,24,.1)}.fld.bad .e{display:block}
+.opts{display:grid;gap:10px}
+.opt{position:relative;display:flex;align-items:center;gap:14px;padding:14px 16px;border:1px solid rgba(11,18,16,.1);border-radius:16px;background:#fff;cursor:pointer;transition:background .15s,border-color .15s,box-shadow .15s}
+.opt:hover{background:#f7f9f8}
+.opt:has(input:checked){background:var(--glass-hi);border-color:var(--acc2);box-shadow:0 0 0 3px rgba(13,155,115,.13),0 10px 24px -14px rgba(10,122,92,.5)}
+.opt input{position:absolute;opacity:0;pointer-events:none}
+.opt:has(input:focus-visible){outline:2px solid var(--acc2);outline-offset:2px}
+.ico{width:42px;height:42px;border-radius:12px;background:#fff;border:1px solid var(--hair);display:grid;place-items:center;flex:none;box-shadow:0 2px 6px rgba(11,18,16,.05)}
+.ico svg{width:22px;height:22px}
+.opt .t{font-weight:600;display:block}.opt .s{display:block;color:var(--faint);font-size:13px}
+.opt .r{margin-left:auto;font-weight:600;font-variant-numeric:tabular-nums}
+.tick{margin-left:auto;width:20px;height:20px;border-radius:50%;border:1.5px solid #b9c3be;display:grid;place-items:center;flex:none;background:#fff;transition:.15s}
+.tick svg{width:12px;height:12px;opacity:0;stroke:#fff}
+.opt:has(input:checked) .tick{background:linear-gradient(135deg,var(--acc2),var(--acc));border-color:transparent}
+.opt:has(input:checked) .tick svg{opacity:1}
+.marks{display:flex;gap:6px;margin-left:auto;align-items:center}
+.marks svg{height:22px;width:auto;border-radius:4px;border:1px solid var(--hair);background:#fff}
+.marks+.tick{margin-left:10px}
+.body{display:none;margin:-2px 4px 2px;padding:16px;border-radius:14px;background:#f7f9f8;border:1px dashed rgba(11,18,16,.14);font-size:14px;color:var(--sub)}
+.body.on{display:block}.body p{margin:0}
+.coins{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:14px 0}
+.coin{display:flex;gap:10px;align-items:center;background:rgba(255,255,255,.8);border:1px solid rgba(11,18,16,.1);border-radius:12px;padding:10px;cursor:pointer;color:var(--ink);font-weight:600;font-size:14px;line-height:1.2;transition:.15s}
+.coin:hover{background:#fff}
+.coin svg{width:28px;height:28px;flex:none}
+.coin small{display:block;color:var(--faint);font-weight:400;font-size:12px}
+.coin:has(input:checked){border-color:var(--acc2);box-shadow:0 0 0 3px rgba(13,155,115,.15);background:#fff}
+.coin input{position:absolute;opacity:0;pointer-events:none}
+.est{display:flex;justify-content:space-between;align-items:baseline;border-top:1px dashed rgba(11,18,16,.16);padding-top:12px;color:var(--ink)}
+.est b{font-variant-numeric:tabular-nums;font-weight:600}
+.note{margin-top:6px;font-size:12.5px;color:var(--faint)}
+.chk{display:flex;gap:10px;align-items:center;margin-top:16px;color:var(--sub);cursor:pointer}
+.chk input{accent-color:var(--acc);width:16px;height:16px;margin:0}
+aside .glass{padding:22px}
+.item{display:flex;gap:14px;align-items:center}
+.thumb{position:relative;width:60px;height:60px;border:1px solid var(--edge);border-radius:14px;background:#f7f9f8;display:grid;place-items:center;flex:none;box-shadow:0 6px 14px -8px rgba(11,18,16,.3)}
+.thumb svg{width:34px;height:40px}
+.thumb b{position:absolute;top:-8px;right:-8px;background:var(--ink);color:#fff;border-radius:99px;font-size:11px;min-width:20px;height:20px;display:grid;place-items:center;font-weight:600}
+.item .n{font-weight:600}.item .d{color:var(--faint);font-size:13px}
+.item .p{margin-left:auto;font-variant-numeric:tabular-nums;font-weight:600}
+.disc{display:flex;gap:8px;margin:20px 0}
+.disc input{flex:1;min-width:0;height:44px;border:1px solid rgba(11,18,16,.12);border-radius:12px;padding:0 14px;font:inherit;outline:0;background:rgba(255,255,255,.7)}
+.disc input:focus{border-color:var(--acc2);box-shadow:0 0 0 4px rgba(13,155,115,.15);background:#fff}
+.disc button{height:44px;padding:0 18px;border:1px solid rgba(11,18,16,.12);border-radius:12px;background:rgba(255,255,255,.85);font:600 14px var(--f);cursor:pointer;color:var(--ink)}
+.disc button:hover{background:#fff}
+.tot div{display:flex;justify-content:space-between;padding:5px 0;color:var(--sub);font-variant-numeric:tabular-nums}
+.tot .t{color:var(--ink);font-size:22px;font-weight:600;padding-top:14px;margin-top:8px;border-top:1px solid var(--hair);align-items:baseline}
+.tot .t small{color:var(--faint);font-size:12px;font-weight:600;margin-right:8px;letter-spacing:.04em}
+.pay{width:100%;height:54px;margin-top:22px;border:0;border-radius:14px;background:linear-gradient(135deg,var(--acc2),var(--acc));color:#fff;font:600 15.5px var(--f);cursor:pointer;box-shadow:0 1px 0 rgba(255,255,255,.35) inset,0 14px 28px -12px rgba(10,122,92,.65);transition:transform .1s,filter .15s}
+.pay:hover{filter:brightness(1.06)}.pay:active{transform:scale(.99)}
+.pay.gp{background:#000;box-shadow:0 14px 28px -14px rgba(0,0,0,.6)}
+.pay:disabled{opacity:.6;cursor:wait}
+.status{min-height:20px;margin-top:10px;font-size:13px;color:var(--sub);text-align:center}
+.fine{color:var(--faint);font-size:12px;text-align:center;margin-top:12px}
+a{color:inherit}
+:focus-visible{outline:2px solid var(--acc2);outline-offset:2px}
+@media(min-width:900px){.shell{grid-template-columns:minmax(0,1fr) 390px;column-gap:28px;align-items:start}header{grid-column:1/-1}.form{padding:10px 32px}aside{position:sticky;top:24px}}
+@media(max-width:520px){.g2.stack{grid-template-columns:1fr}.coins{grid-template-columns:1fr 1fr}.marks{display:none}.marks.big{display:flex}.opt{padding:12px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+
+[hidden]{display:none!important}
+.marks.big{margin:0 0 12px;justify-content:flex-start;display:none}.marks.big svg{height:26px}
+.view{display:none;grid-column:1/-1;width:100%;max-width:520px;margin:0 auto;padding:26px 24px 28px}
+.shell[data-v="crypto"] #v-crypto,.shell[data-v="proc"] #v-proc,.shell[data-v="success"] #v-success,.shell[data-v="failed"] #v-failed{display:block}
+.shell:not([data-v="checkout"]) main,.shell:not([data-v="checkout"]) aside{display:none}
+.back{display:inline-flex;align-items:center;gap:4px;border:0;background:none;color:var(--sub);font:500 14px var(--f);cursor:pointer;padding:0;margin-bottom:14px}
+.back:hover{color:var(--ink)}.back svg{width:16px;height:16px}
+.demo{display:inline-block;font-size:12px;font-weight:600;color:#8a5a00;background:#fff4dc;border:1px solid #f1d9a2;border-radius:99px;padding:4px 10px;margin-bottom:14px}
+.cx-head{display:flex;gap:14px;align-items:center}
+.cx-ico svg{width:44px;height:44px;display:block}
+.cx-head h2{font-size:22px;margin:0;font-variant-numeric:tabular-nums}
+.timer{display:flex;justify-content:space-between;align-items:center;margin:18px 0 14px;padding:10px 14px;border-radius:12px;background:#f7f9f8;border:1px solid var(--hair);color:var(--sub);font-size:14px}
+.timer b{color:var(--ink);font-variant-numeric:tabular-nums;font-size:16px}
+.qrbox{display:grid;place-items:center;margin:0 0 14px}
+#qr{width:212px;height:212px;padding:12px;background:#fff;border:1px solid var(--hair);border-radius:18px;box-shadow:0 12px 24px -16px rgba(11,18,16,.3)}
+#qr svg{display:block;width:100%;height:100%}.noqr{font-size:13px;color:var(--faint);text-align:center;padding-top:80px}
+.warn{font-size:13px;color:#8a5a00;background:#fff9ec;border:1px solid #f1e1b8;border-radius:12px;padding:10px 12px;margin-bottom:12px}
+.copy{display:flex;align-items:center;gap:12px;border:1px solid rgba(11,18,16,.12);border-radius:12px;padding:10px 12px;background:#fff;margin-bottom:10px}
+.copy>div{min-width:0}.copy .k{display:block;font-size:12px;color:var(--faint)}
+.copy .v{display:block;font-weight:600;word-break:break-all;font-variant-numeric:tabular-nums}
+.copy .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:13px;font-weight:500}
+.copy button{margin-left:auto;flex:none;height:34px;padding:0 14px;border-radius:10px;border:1px solid rgba(11,18,16,.12);background:#f7f9f8;font:600 13px var(--f);cursor:pointer;color:var(--ink)}
+.copy button:hover{background:#fff}
+.partial{font-size:14px;color:var(--ink);background:#eef9f4;border:1px solid #bfe6d6;border-radius:12px;padding:12px 14px;margin:2px 0 10px}
+.steps{list-style:none;margin:14px 0 0;padding:14px 0 0;border-top:1px solid var(--hair)}
+.step{display:flex;gap:12px;align-items:center;padding:8px 0;color:var(--faint)}
+.step i{width:24px;height:24px;border-radius:50%;border:1.5px solid #c4cdc8;display:grid;place-items:center;flex:none;background:#fff}
+.step i svg{width:12px;height:12px;stroke:#fff;opacity:0}
+.step.on{color:var(--ink);font-weight:600}.step.on i{border-color:var(--acc2);box-shadow:0 0 0 4px rgba(13,155,115,.15)}
+.step.on i:after{content:"";width:8px;height:8px;border-radius:50%;background:var(--acc2);animation:pulse 1.3s ease-in-out infinite}
+.step.done{color:var(--sub)}.step.done i{background:linear-gradient(135deg,var(--acc2),var(--acc));border-color:transparent}.step.done i svg{opacity:1}
+@keyframes pulse{50%{transform:scale(.55);opacity:.5}}
+.simbar{margin-top:18px;padding-top:14px;border-top:1px dashed rgba(11,18,16,.16)}
+.simbar p{margin:0 0 8px;font-size:12px;color:var(--faint)}
+.simbar div{display:flex;gap:8px;flex-wrap:wrap}
+.simbar button{height:34px;padding:0 12px;border-radius:10px;border:1px solid rgba(11,18,16,.14);background:#fff;font:500 13px var(--f);cursor:pointer;color:var(--ink)}
+.simbar button:hover{background:#f7f9f8}
+.center{text-align:center}
+.bigico{width:72px;height:72px;margin:6px auto 18px;display:block}
+.center h2{font-size:24px;margin:0 0 6px}.center .lede{margin:0 auto 20px;max-width:380px}
+.spin{animation:spin 1s linear infinite;transform-origin:center}@keyframes spin{to{transform:rotate(360deg)}}
+.draw{stroke-dasharray:40;stroke-dashoffset:40;animation:draw .5s .15s ease-out forwards}@keyframes draw{to{stroke-dashoffset:0}}
+.recap{text-align:left;border:1px solid var(--hair);border-radius:14px;background:#fff;margin:0 0 20px}
+.recap div{display:flex;justify-content:space-between;gap:16px;padding:12px 14px;font-size:14px}
+.recap div+div{border-top:1px solid var(--hair)}
+.recap span:first-child{color:var(--sub);flex:none}.recap span:last-child{font-weight:600;text-align:right;word-break:break-word}
+.btn{display:block;width:100%;height:50px;border-radius:14px;border:0;background:linear-gradient(135deg,var(--acc2),var(--acc));color:#fff;font:600 15px var(--f);cursor:pointer;box-shadow:0 14px 28px -14px rgba(10,122,92,.65)}
+.btn.ghost{background:#fff;color:var(--ink);border:1px solid rgba(11,18,16,.14);box-shadow:none;margin-top:10px}
+.btn.ghost:hover{background:#f7f9f8}
+@media(prefers-reduced-motion:reduce){.step.on i:after,.spin{animation:none}.draw{animation:none;stroke-dashoffset:0}}
+@media(max-width:520px){.view{padding:22px 16px 24px}#qr{width:190px;height:190px}}
+
+.ico.bare{background:none;border:0;box-shadow:none}.ico.bare svg{width:38px;height:38px}
+.marks.coinmarks{gap:5px}.marks.coinmarks svg{height:24px;width:24px;border:0;background:none;border-radius:50%}
+.item{align-items:flex-start}.item .p{padding-top:2px}.meta{min-width:0}
+.qty{display:inline-flex;align-items:center;margin-top:10px;border:1px solid rgba(11,18,16,.14);border-radius:12px;background:#fff;overflow:hidden}
+.qty button{width:34px;height:34px;border:0;background:#fff;color:var(--ink);cursor:pointer;display:grid;place-items:center;transition:background .12s}
+.qty button:hover:not(:disabled){background:#f3f6f5}.qty button:disabled{color:#b6beba;cursor:not-allowed}
+.qty button svg{width:16px;height:16px}
+.qty output{min-width:36px;text-align:center;font-weight:600;font-variant-numeric:tabular-nums}
+@media(max-width:520px){.marks.coinmarks svg:nth-child(n+4){display:none}}
+
+/* ---- v8 design fixes ---- */
+aside .glass{background:linear-gradient(180deg,#fff,#f6faf8);box-shadow:0 1px 0 #fff inset,0 28px 56px -30px rgba(11,18,16,.24),0 2px 6px rgba(11,18,16,.05)}
+.thumb{width:64px;height:64px}.thumb svg{width:36px;height:42px}
+.sumtoggle,.paybar,.toast{display:none}
+.cx-item{margin:10px 0 0;font-size:13px;color:var(--faint)}
+@media(max-width:899px){
+ header{order:-2}aside{order:-1}
+ aside .glass{padding:0}
+ .sumtoggle{display:flex;align-items:center;gap:10px;width:100%;border:0;background:none;padding:16px 18px;font:600 15px var(--f);color:var(--ink);cursor:pointer;text-align:left}
+ .sumtoggle .cart{width:20px;height:20px;color:var(--sub)}
+ .sumtoggle .chev{width:18px;height:18px;color:var(--sub);transition:transform .2s}
+ .sumtoggle[aria-expanded="true"] .chev{transform:rotate(180deg)}
+ .sumtoggle b{margin-left:auto;font-variant-numeric:tabular-nums;font-size:16px}
+ #sumbody{display:none;padding:16px 18px 18px;border-top:1px solid var(--hair)}
+ aside.open #sumbody{display:block}
+ #pay{display:none}
+ .shell{padding-bottom:calc(112px + env(safe-area-inset-bottom))}
+ body[data-v="checkout"] .paybar{display:flex}
+ .paybar{position:fixed;left:0;right:0;bottom:0;z-index:30;gap:14px;align-items:center;padding:12px 18px calc(12px + env(safe-area-inset-bottom));background:rgba(255,255,255,.92);-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);border-top:1px solid var(--hair)}
+ .pb-t small{display:block;color:var(--faint);font-size:12px;line-height:1.1}
+ .pb-t b{font-size:17px;font-variant-numeric:tabular-nums}
+ .paybar .pay{margin:0;flex:1;height:50px;width:auto}
+ .status{display:none}
+ .toast:not(:empty){display:block}.toast{position:fixed;left:16px;right:16px;bottom:calc(88px + env(safe-area-inset-bottom));z-index:40;background:#0b1210;color:#fff;border-radius:12px;padding:11px 14px;box-shadow:0 12px 30px -12px rgba(0,0,0,.5);font-size:14px}
+}
+@media(min-width:900px){#sumbody{display:block}}
+.g2>*{min-width:0}
+@media(max-width:520px){.marks.big{display:flex}}
+</style>
+</head>
+<body data-v="checkout">
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<defs>
+<symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 11V8a4 4 0 0 1 8 0v3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+<symbol id="i-card" viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="14" rx="3" fill="none" stroke="#0b1210" stroke-width="1.7"/><path d="M2.5 10h19" stroke="#0b1210" stroke-width="1.7"/><path d="M6 15h4" stroke="#0a7a5c" stroke-width="1.7" stroke-linecap="round"/></symbol>
+<symbol id="i-coins" viewBox="0 0 24 24"><circle cx="9" cy="9" r="6" fill="none" stroke="#0b1210" stroke-width="1.7"/><path d="M15.5 8.2A6 6 0 1 1 8.2 15.5" fill="none" stroke="#0a7a5c" stroke-width="1.7" stroke-linecap="round"/><path d="M9 6.5v5M7.3 8h2.9a1.2 1.2 0 0 1 0 2.4H7.3" fill="none" stroke="#0b1210" stroke-width="1.5" stroke-linecap="round"/></symbol>
+<symbol id="i-gpay" viewBox="0 0 24 24"><path d="M21.6 12.2c0-.6-.05-1.1-.15-1.6H12v3h5.4a4.6 4.6 0 0 1-2 3v2.5h3.2c1.9-1.7 3-4.300 3-6.900z" fill="#4285f4"/><path d="M12 22c2.700 0 5-.9 6.600-2.400l-3.200-2.500c-.9.600-2 1-3.400 1-2.600 0-4.800-1.700-5.600-4.100H3.100v2.500A10 10 0 0 0 12 22z" fill="#34a853"/><path d="M6.400 14c-.2-.6-.3-1.300-.3-2s.1-1.400.3-2V7.500H3.100a10 10 0 0 0 0 9z" fill="#fbbc04"/><path d="M12 5.900c1.500 0 2.800.5 3.800 1.500l2.800-2.800A10 10 0 0 0 3.100 7.500L6.400 10c.8-2.400 3-4.100 5.600-4.100z" fill="#ea4335"/></symbol>
+<symbol id="i-wallet" viewBox="0 0 24 24"><path d="M4.500 7.500A2.500 2.500 0 0 1 7 5h9.500" fill="none" stroke="#0b1210" stroke-width="1.7" stroke-linecap="round"/><rect x="3" y="7" width="18" height="12.500" rx="3" fill="none" stroke="#0b1210" stroke-width="1.7"/><circle cx="16.500" cy="13.200" r="1.300" fill="#0a7a5c"/></symbol>
+<symbol id="i-gummy" viewBox="0 0 34 40"><rect x="5" y="8" width="24" height="29" rx="6" fill="#7a5233"/><rect x="3" y="2" width="28" height="9" rx="3" fill="#2a2a2a"/><rect x="9" y="17" width="16" height="12" rx="3" fill="#f3e6d3"/><path d="M13 23h8" stroke="#7a5233" stroke-width="1.6" stroke-linecap="round"/></symbol>
+<symbol id="c-btc" viewBox="0 0 32 32"><circle cx="16" cy="16" r="16" fill="#f7931a"/><path d="M20.900 14.100c.3-2-1.200-3.100-3.300-3.800l.7-2.700-1.600-.4-.7 2.600-1.300-.3.700-2.600-1.600-.4-.7 2.700-1-.3v0l-2.300-.6-.4 1.700s1.200.3 1.200.3c.7.2.8.600.8 1l-.8 3.200h.2l-.2-.1-1.100 4.500c-.1.200-.3.500-.8.400 0 0-1.200-.3-1.200-.3l-.8 1.900 2.200.5 1.200.3-.7 2.700 1.600.4.700-2.700 1.300.3-.7 2.700 1.600.4.700-2.700c2.800.5 4.900.3 5.800-2.200.7-2-.03-3.200-1.500-4 1.100-.2 1.900-1 2.100-2.500zm-3.700 5.200c-.5 2-3.900.9-5 .7l.9-3.600c1.100.3 4.600.8 4.100 2.900zm.5-5.300c-.5 1.800-3.300.9-4.200.7l.8-3.300c.9.200 3.900.6 3.400 2.600z" fill="#fff"/></symbol>
+<symbol id="c-eth" viewBox="0 0 32 32"><circle cx="16" cy="16" r="16" fill="#627eea"/><path d="M16.500 4v8.900l7.500 3.300z" fill="#fff" opacity=".6"/><path d="M16.500 4 9 16.200l7.500-3.300z" fill="#fff"/><path d="M16.500 21.900v6.100L24 17.500z" fill="#fff" opacity=".6"/><path d="M16.500 28v-6.100L9 17.500z" fill="#fff"/><path d="m16.500 20.600 7.500-4.400-7.500-3.300z" fill="#fff" opacity=".2"/><path d="m9 16.200 7.500 4.400v-7.700z" fill="#fff" opacity=".6"/></symbol>
+<symbol id="c-usdt" viewBox="0 0 32 32"><circle cx="16" cy="16" r="16" fill="#26a17b"/><path d="M17.900 17.900v0c-.1 0-.7.040-1.900.04-1 0-1.600-.03-1.900-.04v0c-3.700-.2-6.400-.8-6.400-1.600s2.700-1.400 6.400-1.600v2.500c.3.02.9.05 1.900.05 1.200 0 1.700-.03 1.900-.05v-2.500c3.700.2 6.400.8 6.400 1.600s-2.700 1.400-6.400 1.600m0-3.400v-2.200h5.100V8.900H9v3.400h5.100v2.200c-4.200.2-7.300 1-7.300 2.100s3.100 1.900 7.300 2.100v7.300H18v-7.300c4.100-.2 7.200-1 7.200-2.100s-3.100-1.900-7.300-2.100" fill="#fff"/></symbol>
+<symbol id="c-usdc" viewBox="0 0 32 32"><circle cx="16" cy="16" r="16" fill="#2775ca"/><path d="M20.400 18.500c0-2.300-1.400-3.100-4.100-3.400-1.900-.3-2.300-.8-2.300-1.700s.7-1.500 1.900-1.500c1.100 0 1.800.4 2.100 1.400.1.200.2.300.4.300h1c.2 0 .4-.2.400-.4-.3-1.400-1.400-2.500-2.900-2.600V8.700c0-.2-.2-.4-.5-.4h-.9c-.2 0-.4.200-.5.400v1.400c-1.900.3-3.100 1.500-3.100 3.100 0 2.200 1.300 3 4 3.300 1.800.3 2.400.7 2.400 1.800s-1 1.800-2.300 1.800c-1.800 0-2.400-.8-2.600-1.800-.05-.2-.2-.3-.4-.3h-1.100c-.2 0-.4.200-.4.400.2 1.600 1.300 2.800 3.200 3.100v1.400c0 .2.200.4.500.4h.9c.2 0 .4-.2.500-.4v-1.400c1.900-.3 3.200-1.600 3.200-3.300z" fill="#fff"/></symbol>
+<symbol id="c-ltc" viewBox="0 0 32 32"><circle cx="16" cy="16" r="16" fill="#345d9d"/><path d="m11.100 22.900 1.500-5.800-2 .7.600-2.100 2-.7L14.600 8h4.500l-1.800 7 1.900-.7-.6 2.100-1.900.7-.9 3.400h8.500l-.9 3.400z" fill="#fff"/></symbol>
+<symbol id="c-sol" viewBox="0 0 32 32"><circle cx="16" cy="16" r="16" fill="#101418"/><path d="M9.500 20.200c.1-.1.300-.2.500-.2h13.200c.3 0 .5.4.3.600l-2.600 2.600c-.1.100-.3.200-.5.200H7.200c-.3 0-.5-.4-.3-.6zM9.500 8.600c.1-.1.300-.2.500-.2h13.200c.3 0 .5.4.3.600L21 11.600c-.1.100-.3.200-.5.200H7.200c-.3 0-.5-.4-.3-.6zM21.200 14.300c-.1-.1-.3-.2-.5-.2H7.500c-.3 0-.5.400-.3.600l2.600 2.600c.1.100.3.200.5.200h13.200c.3 0 .5-.4.300-.6z" fill="#14f195"/></symbol>
+<symbol id="m-visa" viewBox="0 0 38 24"><text x="19" y="16.500" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-weight="800" font-style="italic" font-size="12" fill="#1434cb">VISA</text></symbol>
+<symbol id="m-mc" viewBox="0 0 38 24"><circle cx="15" cy="12" r="7" fill="#eb001b"/><circle cx="23" cy="12" r="7" fill="#f79e1b" fill-opacity=".9"/><path d="M19 6.800a7 7 0 0 1 0 10.400 7 7 0 0 1 0-10.400z" fill="#ff5f00"/></symbol>
+<symbol id="m-amex" viewBox="0 0 38 24"><rect width="38" height="24" fill="#1f72cd"/><text x="19" y="15.200" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-weight="800" font-size="8.500" letter-spacing=".4" fill="#fff">AMEX</text></symbol>
+</defs>
+</svg>
+
+
+<div class="shell" id="shell" data-v="checkout">
+<header>
+<div class="brand">
+<svg viewBox="0 0 28 28" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0d9b73"/><stop offset="1" stop-color="#0a5f4a"/></linearGradient></defs><rect width="28" height="28" rx="9" fill="url(#lg)"/><path d="M9 14.500 12.500 18 19.500 10" fill="none" stroke="#fff" stroke-width="2.400" stroke-linecap="round" stroke-linejoin="round"/></svg>
+Store</div>
+<div class="secure"><svg><use href="#i-lock"/></svg>Secure checkout</div>
+</header>
+
+<main class="glass form">
+<section>
+<h2>Contact</h2>
+<p class="lede">We’ll send your receipt and delivery updates here.</p>
+<div class="g">
+<div class="fld"><label for="em">Email</label><input id="em" type="email" autocomplete="email"><div class="e">Enter a valid email address</div></div>
+<div class="fld"><label for="ph">Phone</label><input id="ph" type="tel" value="+234 813 447 8949" autocomplete="tel"><div class="e">Enter a valid phone number</div></div>
+</div>
+<label class="chk"><input type="checkbox" checked>Email me about news and offers</label>
+</section>
+
+<section>
+<h2>Delivery</h2>
+<p class="lede">Where should we send your order?</p>
+<div class="g">
+<div class="fld sel"><label for="country">Country/Region</label><select id="country"><option>Nigeria</option><option>Ghana</option><option>Kenya</option><option>United Kingdom</option><option>United States</option></select></div>
+<div class="g g2">
+<div class="fld"><label for="fn">First name</label><input id="fn" autocomplete="given-name"><div class="e">Enter a first name</div></div>
+<div class="fld"><label for="ln">Last name</label><input id="ln" autocomplete="family-name"><div class="e">Enter a last name</div></div>
+</div>
+<div class="fld"><label for="addr">Address</label><input id="addr" autocomplete="street-address"><div class="e">Enter a delivery address</div></div>
+<div class="fld"><label for="apt">Apartment, suite, etc. <span style="color:var(--faint);font-weight:400">(optional)</span></label><input id="apt"></div>
+<div class="g g2 stack">
+<div class="fld"><label for="city">City</label><input id="city" autocomplete="address-level2"><div class="e">Enter a city</div></div>
+<div class="fld sel"><label for="state">State</label><select id="state"><option>Federal Capital Territory</option><option>Abia</option><option>Adamawa</option><option>Akwa Ibom</option><option>Anambra</option><option>Bauchi</option><option>Bayelsa</option><option>Benue</option><option>Borno</option><option>Cross River</option><option>Delta</option><option>Ebonyi</option><option>Edo</option><option>Ekiti</option><option>Enugu</option><option>Gombe</option><option>Imo</option><option>Jigawa</option><option>Kaduna</option><option>Kano</option><option>Katsina</option><option>Kebbi</option><option>Kogi</option><option>Kwara</option><option>Lagos</option><option>Nasarawa</option><option>Niger</option><option>Ogun</option><option>Ondo</option><option>Osun</option><option>Oyo</option><option>Plateau</option><option>Rivers</option><option>Sokoto</option><option>Taraba</option><option>Yobe</option><option>Zamfara</option></select></div>
+</div>
+<div class="fld" style="max-width:200px"><label for="zip">Postal code <span style="color:var(--faint);font-weight:400">(optional)</span></label><input id="zip" inputmode="numeric"></div>
+</div>
+</section>
+
+<section>
+<h2>Shipping method</h2>
+<div class="opts" style="margin-top:14px">
+<label class="opt"><input type="radio" name="ship" value="0" checked><span><span class="t">Standard</span><span class="s">3–5 business days</span></span><span class="r">Free</span><span class="tick" style="margin-left:12px"><svg viewBox="0 0 12 12" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m2.500 6.200 2.400 2.400 4.600-5"/></svg></span></label>
+<label class="opt"><input type="radio" name="ship" value="6200"><span><span class="t">Priority</span><span class="s">1–2 business days</span></span><span class="r">₦6,200.00</span><span class="tick" style="margin-left:12px"><svg viewBox="0 0 12 12" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m2.500 6.200 2.400 2.400 4.600-5"/></svg></span></label>
+</div>
+</section>
+
+<section>
+<h2>Payment</h2>
+<p class="lede">Pay with a card, bank, crypto or wallet. All transactions are encrypted.</p>
+<div class="opts">
+<label class="opt"><input type="radio" name="m" value="card" checked><span class="ico"><svg><use href="#i-card"/></svg></span><span><span class="t">Card or bank</span><span class="s">Cards, bank transfer, USSD</span></span>
+<span class="marks" aria-hidden="true">
+<svg viewBox="0 0 38 24"><use href="#m-visa"/></svg>
+<svg viewBox="0 0 38 24"><use href="#m-mc"/></svg>
+<svg viewBox="0 0 38 24"><use href="#m-amex"/></svg>
+</span><span class="tick"><svg viewBox="0 0 12 12" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m2.500 6.200 2.400 2.400 4.600-5"/></svg></span></label>
+<div class="body on" id="b-card"><div class="marks big" aria-label="Accepted cards: Visa, Mastercard, American Express"><svg viewBox="0 0 38 24"><use href="#m-visa"/></svg>
+<svg viewBox="0 0 38 24"><use href="#m-mc"/></svg>
+<svg viewBox="0 0 38 24"><use href="#m-amex"/></svg></div><p>Flutterwave opens a secure window to finish the payment. Your card details stay with Flutterwave and never touch this page.</p></div>
+
+<label class="opt"><input type="radio" name="m" value="crypto"><span class="ico bare"><svg viewBox="0 0 32 32"><use href="#c-btc"/></svg></span><span><span class="t">Crypto</span><span class="s">Stablecoins, Bitcoin, Ethereum</span></span>
+<span class="marks coinmarks" aria-hidden="true"><svg viewBox="0 0 32 32"><use href="#c-eth"/></svg><svg viewBox="0 0 32 32"><use href="#c-usdt"/></svg><svg viewBox="0 0 32 32"><use href="#c-usdc"/></svg><svg viewBox="0 0 32 32"><use href="#c-sol"/></svg><svg viewBox="0 0 32 32"><use href="#c-ltc"/></svg></span>
+<span class="tick"><svg viewBox="0 0 12 12" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m2.500 6.200 2.400 2.400 4.600-5"/></svg></span></label>
+<div class="body" id="b-crypto">
+<p>Choose a coin. You’ll get a wallet address and an exact amount to send.</p>
+<div class="coins">
+<label class="coin"><input type="radio" name="coin" value="usdttrc20" checked><svg viewBox="0 0 32 32"><use href="#c-usdt"/></svg><span>USDT<small>Tron (TRC20)</small></span></label>
+<label class="coin"><input type="radio" name="coin" value="usdterc20"><svg viewBox="0 0 32 32"><use href="#c-usdt"/></svg><span>USDT<small>Ethereum</small></span></label>
+<label class="coin"><input type="radio" name="coin" value="usdcsol"><svg viewBox="0 0 32 32"><use href="#c-usdc"/></svg><span>USDC<small>Solana</small></span></label>
+<label class="coin"><input type="radio" name="coin" value="btc"><svg viewBox="0 0 32 32"><use href="#c-btc"/></svg><span>Bitcoin<small>BTC</small></span></label>
+<label class="coin"><input type="radio" name="coin" value="eth"><svg viewBox="0 0 32 32"><use href="#c-eth"/></svg><span>Ether<small>ETH</small></span></label>
+<label class="coin"><input type="radio" name="coin" value="ltc"><svg viewBox="0 0 32 32"><use href="#c-ltc"/></svg><span>Litecoin<small>LTC</small></span></label>
+</div>
+<div class="est"><span>You’ll send about</span><b id="est">–</b></div>
+<div class="note">Estimate. The exact amount is fixed when you continue.</div>
+</div>
+
+<label class="opt"><input type="radio" name="m" value="gpay"><span class="ico"><svg><use href="#i-gpay"/></svg></span><span><span class="t">Google Pay</span><span class="s">Use cards saved to your Google account</span></span><span class="tick"><svg viewBox="0 0 12 12" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m2.500 6.200 2.400 2.400 4.600-5"/></svg></span></label>
+<div class="body" id="b-gpay"><p>Confirm the payment on this device. Needs a supported browser.</p></div>
+
+<label class="opt"><input type="radio" name="m" value="depay"><span class="ico"><svg><use href="#i-wallet"/></svg></span><span><span class="t">Crypto wallet</span><span class="s">Connect a wallet with DePay</span></span><span class="tick"><svg viewBox="0 0 12 12" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m2.500 6.200 2.400 2.400 4.600-5"/></svg></span></label>
+<div class="body" id="b-depay"><p>Connect your wallet and pay with any supported token. DePay converts it for the store.</p></div>
+</div>
+</section>
+</main>
+
+<aside id="aside">
+<div class="glass">
+<button class="sumtoggle" id="sumtoggle" type="button" aria-expanded="false" aria-controls="sumbody">
+<svg class="cart" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h2.200l1.700 10h10.600L20 7H6.200"/><circle cx="9" cy="19" r="1.400"/><circle cx="17" cy="19" r="1.400"/></svg>
+<span>Order summary</span><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+<b id="tg-tot">₦72,249.30</b></button>
+<div id="sumbody">
+<div class="item"><div class="thumb"><svg viewBox="0 0 34 40"><use href="#i-gummy"/></svg><b id="badge">1</b></div>
+<div class="meta"><div class="n">Mushroom Gummies</div><div class="d">₦72,249.30 each</div>
+<div class="qty" role="group" aria-label="Quantity"><button type="button" id="q-minus" aria-label="Decrease quantity"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 12h12"/></svg></button><output id="qty" aria-live="polite">1</output><button type="button" id="q-plus" aria-label="Increase quantity"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 6v12M6 12h12"/></svg></button></div></div>
+<div class="p" id="line">₦72,249.30</div></div>
+<div class="disc"><input id="code" placeholder="Discount code" aria-label="Discount code"><button type="button" id="apply">Apply</button></div>
+<div class="tot">
+<div><span>Subtotal</span><span id="r-sub">₦72,249.30</span></div>
+<div><span>Shipping</span><span id="r-ship">Free</span></div>
+<div class="t"><span>Total</span><span><small>NGN</small><span id="r-tot">₦72,249.30</span></span></div>
+</div>
+<button class="pay" id="pay" type="button">Pay ₦72,249.30</button>
+<div class="status" id="status" role="status"></div>
+<p class="fine">By paying you agree to the <a href="#">Terms</a> and <a href="#">Privacy Policy</a>.</p>
+</div>
+</div>
+</aside>
+
+<section class="view glass" id="v-crypto" aria-live="polite">
+<button class="back" id="cx-back" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 6-6 6 6 6"/></svg>Change payment method</button><br>
+<span class="demo" id="demo-badge" hidden>Demo mode: placeholder address, don’t send funds</span>
+<div class="cx-head"><span class="cx-ico" id="cx-icon"></span><div><h2 id="cx-title"></h2><p class="lede" id="cx-sub" style="margin:2px 0 0"></p></div></div>
+<p class="cx-item" id="cx-item"></p>
+<div class="timer"><span>Time left to pay</span><b id="cx-time">20:00</b></div>
+<div class="qrbox"><div id="qr"></div></div>
+<div class="warn" id="cx-warn"></div>
+<div class="copy"><div><span class="k">Amount</span><span class="v" id="cx-amt"></span></div><button data-copy="cx-amt" type="button">Copy</button></div>
+<div class="copy"><div><span class="k">Address</span><span class="v mono" id="cx-addr"></span></div><button data-copy="cx-addr" type="button">Copy</button></div>
+<div class="partial" id="cx-partial" hidden></div>
+<ol class="steps" id="steps">
+<li class="step"><i><svg viewBox="0 0 12 12" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m2.500 6.200 2.400 2.400 4.600-5"/></svg></i>Waiting for your payment</li>
+<li class="step"><i><svg viewBox="0 0 12 12" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m2.500 6.200 2.400 2.400 4.600-5"/></svg></i><span id="st-conf">Confirming on the network</span></li>
+<li class="step"><i><svg viewBox="0 0 12 12" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m2.500 6.200 2.400 2.400 4.600-5"/></svg></i>Payment complete</li>
+</ol>
+<div class="simbar" id="simbar" hidden><p>Demo controls</p><div>
+<button type="button" id="sim-paid">Payment detected</button>
+<button type="button" id="sim-under">Underpaid</button>
+<button type="button" id="sim-exp">Expire</button></div></div>
+</section>
+
+<section class="view glass center" id="v-proc" aria-live="polite">
+<svg class="bigico" viewBox="0 0 72 72" fill="none"><circle cx="36" cy="36" r="28" stroke="#e3e8e5" stroke-width="6"/><path class="spin" d="M36 8a28 28 0 0 1 28 28" stroke="#0d9b73" stroke-width="6" stroke-linecap="round"/></svg>
+<h2>Confirming your payment</h2>
+<p class="lede">This usually takes a few seconds. Please keep this page open.</p>
+</section>
+
+<section class="view glass center" id="v-success" aria-live="polite">
+<svg class="bigico" viewBox="0 0 72 72"><defs><linearGradient id="okg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0d9b73"/><stop offset="1" stop-color="#0a5f4a"/></linearGradient></defs><circle cx="36" cy="36" r="32" fill="url(#okg)"/><path class="draw" d="m22 37 9 9 19-20" stroke="#fff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
+<h2>Payment received</h2>
+<p class="lede">Thanks for your order. A receipt is on its way to your email.</p>
+<div class="recap">
+<div><span>Order</span><span id="ok-num"></span></div>
+<div><span>Items</span><span id="ok-items"></span></div>
+<div><span>Amount</span><span id="ok-amt"></span></div>
+<div><span>Paid with</span><span id="ok-via"></span></div>
+<div><span>Receipt sent to</span><span id="ok-email"></span></div>
+<div><span>Delivering to</span><span id="ok-addr"></span></div>
+</div>
+<button class="btn" id="ok-new" type="button">Continue shopping</button>
+</section>
+
+<section class="view glass center" id="v-failed" aria-live="polite">
+<svg class="bigico" viewBox="0 0 72 72" fill="none"><circle cx="36" cy="36" r="32" fill="#fdecea"/><path d="M36 21v18" stroke="#b42318" stroke-width="5" stroke-linecap="round"/><circle cx="36" cy="49" r="3.200" fill="#b42318"/></svg>
+<h2 id="fl-title"></h2>
+<p class="lede" id="fl-msg"></p>
+<button class="btn" id="fl-retry" type="button">Try again</button>
+<button class="btn ghost" id="fl-other" type="button">Choose another payment method</button>
+</section>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<div class="paybar" id="paybar"><div class="pb-t"><small>Total</small><b id="pb-tot">₦72,249.30</b></div><button class="pay" id="pay2" type="button">Pay ₦72,249.30</button></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js"></script>
+<script>
+/* Replace the hooks with real provider calls. Create orders, prices and API calls on your server. */
+const ORDER={unit:72249.30,currency:"NGN"};let qty=1;const MAXQ=10;
+const RATE={usdttrc20:1/1550,usdterc20:1/1550,usdcsol:1/1550,btc:1/150000000,eth:1/4800000,ltc:1/130000}; // placeholder estimates
+const SYM={usdttrc20:"USDT",usdterc20:"USDT",usdcsol:"USDC",btc:"BTC",eth:"ETH",ltc:"LTC"};
+const $=id=>document.getElementById(id);
+const naira=n=>"₦"+n.toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
+const val=n=>document.querySelector(`input[name=${n}]:checked`).value;
+const hooks={
+ card:async o=>{/* create Flutterwave payment link on server, then redirect */},
+ crypto:async(o,coin)=>{/* create NOWPayments invoice on server (pay_currency=coin), then redirect */},
+ gpay:async o=>{/* Google Pay PaymentsClient.loadPaymentData, then confirm server-side */},
+ depay:async o=>{/* DePayWidgets.Payment with your receiving wallet and accepted tokens */}
+};
+const DEC={usdttrc20:2,usdterc20:2,usdcsol:2,btc:8,eth:6,ltc:6};
+const coinAmt=(t,c)=>(t*RATE[c]).toFixed(DEC[c]);
+const subtotal=()=>ORDER.unit*qty;
+const total=()=>subtotal()+Number(val("ship"));
+function refresh(){
+ $("qty").textContent=qty;$("badge").textContent=qty;$("line").textContent=naira(subtotal());$("r-sub").textContent=naira(subtotal());
+ $("q-minus").disabled=qty<=1;$("q-plus").disabled=qty>=MAXQ;
+ const t=total(),s=Number(val("ship")),m=val("m"),c=val("coin"),r=RATE[c];
+ $("r-ship").textContent=s?naira(s):"Free";$("r-tot").textContent=naira(t);
+ $("est").textContent=coinAmt(t,c)+" "+SYM[c];
+ ["card","crypto","gpay","depay"].forEach(k=>$("b-"+k).classList.toggle("on",k===m));
+ $("pay").textContent={card:"Pay "+naira(t),crypto:"Continue to crypto payment",gpay:"Pay with Google Pay",depay:"Connect wallet and pay"}[m];
+ $("pay").classList.toggle("gp",m==="gpay");
+ $("pay2").textContent=$("pay").textContent;$("pay2").classList.toggle("gp",m==="gpay");$("tg-tot").textContent=naira(t);$("pb-tot").textContent=naira(t);
+}
+document.querySelectorAll("input[name=ship],input[name=m],input[name=coin]").forEach(i=>i.addEventListener("change",()=>{$("status").textContent="";refresh()}));
+const rules={em:v=>/^\S+@\S+\.\S+$/.test(v),ph:v=>v.replace(/\D/g,"").length>=10,fn:v=>v.trim(),ln:v=>v.trim(),addr:v=>v.trim(),city:v=>v.trim()};
+function validate(){let ok=true,first=null;for(const id in rules){const g=!!rules[id]($(id).value);$(id).closest(".fld").classList.toggle("bad",!g);if(!g){ok=false;first=first||$(id)}}if(first)first.focus();return ok}
+for(const id in rules)$(id).addEventListener("input",()=>{if(rules[id]($(id).value))$(id).closest(".fld").classList.remove("bad")});
+$("apply").addEventListener("click",()=>{$("status").textContent=$("code").value.trim()?"Discount codes are checked by your server in the live version.":""});
+
+/* ---------- Payment flow ----------
+   DEMO simulates provider responses. Set DEMO=false once the hooks above call real endpoints,
+   then drive the steps from your server's webhook/status endpoint instead of the demo buttons. */
+const DEMO=true;
+const DEMO_ADDR={usdttrc20:"DEMO-TRX-ADDRESS-DO-NOT-SEND-0001",usdterc20:"DEMO-ETH-ADDRESS-DO-NOT-SEND-0002",usdcsol:"DEMO-SOL-ADDRESS-DO-NOT-SEND-0003",btc:"DEMO-BTC-ADDRESS-DO-NOT-SEND-0004",eth:"DEMO-ETH-ADDRESS-DO-NOT-SEND-0005",ltc:"DEMO-LTC-ADDRESS-DO-NOT-SEND-0006"};
+const NET={usdttrc20:"Tron (TRC20)",usdterc20:"Ethereum (ERC20)",usdcsol:"Solana",btc:"Bitcoin",eth:"Ethereum",ltc:"Litecoin"};
+const ICON={usdttrc20:"c-usdt",usdterc20:"c-usdt",usdcsol:"c-usdc",btc:"c-btc",eth:"c-eth",ltc:"c-ltc"};
+const shell=$("shell"),show=v=>{shell.dataset.v=v;document.body.dataset.v=v;window.scrollTo({top:0})};
+let timer=null,sims=[],cur=null,lastOrder=null;
+const clearAll=()=>{clearInterval(timer);sims.forEach(clearTimeout);sims=[]};
+const later=(fn,ms)=>sims.push(setTimeout(fn,ms));
+
+function qrSvg(text){
+ if(!window.qrcode)return '<div class="noqr">QR code unavailable offline</div>';
+ const q=qrcode(0,"M");q.addData(text);q.make();const n=q.getModuleCount();let d="";
+ for(let r=0;r<n;r++)for(let c=0;c<n;c++)if(q.isDark(r,c))d+=`M${c} ${r}h1v1h-1z`;
+ return `<svg viewBox="0 0 ${n} ${n}" shape-rendering="crispEdges" role="img" aria-label="Payment QR code"><path d="${d}" fill="#0b1210"/></svg>`;
+}
+function setStep(i){document.querySelectorAll("#steps .step").forEach((el,k)=>{el.classList.toggle("done",k<i);el.classList.toggle("on",k===i)})}
+function success(via){
+ clearAll();const o=lastOrder;
+ $("ok-num").textContent="ORD-"+Math.floor(100000+Math.random()*900000);
+ $("ok-items").textContent=`Mushroom Gummies × ${o.quantity}`;$("ok-amt").textContent=naira(o.amount);$("ok-via").textContent=via;$("ok-email").textContent=o.email;
+ $("ok-addr").textContent=[o.ship.address,o.ship.city,o.ship.state].filter(Boolean).join(", ");
+ show("success");
+}
+function fail(title,msg){clearAll();$("fl-title").textContent=title;$("fl-msg").textContent=msg;show("failed")}
+
+async function startCrypto(o,c){
+ await hooks.crypto(o,c);
+ const amt=coinAmt(o.amount,c),sym=SYM[c],addr=DEMO_ADDR[c];
+ cur={o,c,amt,sym};
+ $("cx-title").textContent=`Send ${amt} ${sym}`;
+ $("cx-sub").textContent=`to pay ${naira(o.amount)} on ${NET[c]}`;$("cx-item").textContent=`Mushroom Gummies × ${o.quantity}`;
+ $("cx-icon").innerHTML=`<svg viewBox="0 0 32 32"><use href="#${ICON[c]}"/></svg>`;
+ $("cx-warn").textContent=`Send only ${sym} on the ${NET[c]} network. Other assets or networks can’t be recovered.`;
+ $("cx-amt").textContent=`${amt} ${sym}`;$("cx-amt").dataset.raw=amt;
+ $("cx-addr").textContent=addr;$("qr").innerHTML=qrSvg(addr);
+ $("cx-partial").hidden=true;$("st-conf").textContent="Confirming on the network";
+ $("demo-badge").hidden=!DEMO;$("simbar").hidden=!DEMO;
+ setStep(0);show("crypto");
+ let left=1200;
+ const tick=()=>{const m=Math.floor(left/60),s=left%60;$("cx-time").textContent=`${m}:${String(s).padStart(2,"0")}`;
+  if(left<=0){fail("Payment expired","The time to send payment ran out. If you’ve already sent funds, contact support with your wallet address and transaction ID.")}left--};
+ clearAll();tick();timer=setInterval(tick,1000);
+}
+async function startFiat(o,m){
+ await hooks[m](o);show("proc");
+ if(DEMO)later(()=>success({card:"Card or bank (Flutterwave)",gpay:"Google Pay",depay:"Wallet (DePay)"}[m]),2200);
+}
+
+/* demo controls */
+$("sim-paid").addEventListener("click",()=>{
+ if(!cur)return;setStep(1);let n=0;
+ const step=()=>{n++;$("st-conf").textContent=`Confirming on the network (${n}/3)`;
+  if(n<3)later(step,900);else{setStep(2);later(()=>{setStep(3);later(()=>success(`${cur.amt} ${cur.sym}`),500)},600)}};
+ clearInterval(timer);step();
+});
+$("sim-under").addEventListener("click",()=>{
+ if(!cur)return;const got=(cur.amt*0.6).toFixed(DEC[cur.c]),rest=(cur.amt-got).toFixed(DEC[cur.c]);
+ $("cx-partial").hidden=false;
+ $("cx-partial").textContent=`We received ${got} ${cur.sym}. Send the remaining ${rest} ${cur.sym} to the same address to finish.`;
+ $("cx-amt").textContent=`${rest} ${cur.sym}`;$("cx-amt").dataset.raw=rest;$("cx-title").textContent=`Send ${rest} ${cur.sym}`;$("cx-sub").textContent=`remaining balance on ${NET[cur.c]}`;
+});
+$("sim-exp").addEventListener("click",()=>fail("Payment expired","The time to send payment ran out. If you’ve already sent funds, contact support with your wallet address and transaction ID."));
+
+$("cx-back").addEventListener("click",()=>{clearAll();show("checkout")});
+$("fl-retry").addEventListener("click",()=>{show("checkout");$("pay").click()});
+$("fl-other").addEventListener("click",()=>show("checkout"));
+$("ok-new").addEventListener("click",()=>location.reload());
+
+document.addEventListener("click",e=>{
+ const b=e.target.closest("[data-copy]");if(!b)return;
+ const el=$(b.dataset.copy),txt=el.dataset.raw||el.textContent,old=b.textContent;
+ const fallback=()=>{const t=document.createElement("textarea");t.value=txt;document.body.appendChild(t);t.select();try{document.execCommand("copy")}catch(_){}t.remove()};
+ (navigator.clipboard?navigator.clipboard.writeText(txt).catch(fallback):Promise.resolve(fallback()));
+ b.textContent="Copied";setTimeout(()=>b.textContent=old,1500);
+});
+
+$("pay").addEventListener("click",async()=>{
+ if(!validate()){$("status").textContent="Fix the highlighted fields to continue.";return}
+ const m=val("m"),o={amount:total(),quantity:qty,currency:ORDER.currency,email:$("em").value,phone:$("ph").value,
+  ship:{country:$("country").value,state:$("state").value,city:$("city").value,address:$("addr").value}};
+ lastOrder=o;$("pay").disabled=$("pay2").disabled=true;$("status").textContent="Starting secure payment…";
+ try{if(m==="crypto")await startCrypto(o,val("coin"));else await startFiat(o,m);$("status").textContent=""}
+ catch(e){$("status").textContent="Payment couldn’t start. Try again or choose another method."}
+ $("pay").disabled=$("pay2").disabled=false;
+});
+$("q-minus").addEventListener("click",()=>{if(qty>1){qty--;$("status").textContent="";refresh()}});
+$("q-plus").addEventListener("click",()=>{if(qty<MAXQ){qty++;$("status").textContent="";refresh()}});
+$("pay2").addEventListener("click",()=>$("pay").click());
+$("sumtoggle").addEventListener("click",()=>{const o=$("aside").classList.toggle("open");$("sumtoggle").setAttribute("aria-expanded",o)});
+let toastT;new MutationObserver(()=>{clearTimeout(toastT);$("toast").textContent=$("status").textContent;if($("status").textContent)toastT=setTimeout(()=>{$("status").textContent="";$("toast").textContent=""},5000)}).observe($("status"),{childList:true,characterData:true,subtree:true});
+refresh();
+</script>
+</body>
+</html>

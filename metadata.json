@@ -1,0 +1,6 @@
+{
+  "name": "Plexy Checkout",
+  "description": "Physical product checkout page combining Plexy's multi-network crypto payment flow with a clean emerald light theme and refined container radii.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
