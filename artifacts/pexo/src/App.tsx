@@ -1,869 +1,493 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { HugeiconsIcon } from '@hugeicons/react';
-import { SecurityLockIcon, Tick02Icon } from '@hugeicons/core-free-icons';
-import {
-  BillingAddress,
-  CURRENCY_META,
-  CartItem,
-  CheckoutFormState,
-  CheckoutView,
-  CompletedOrder,
-  CountryName,
-  CurrencyCode,
-  DEMO_MODE,
-  DIAL_CODE_BY_COUNTRY,
-  INITIAL_CART_ITEMS,
-  PaymentMethodId,
-  PolicyType,
-  REGION_BY_COUNTRY,
-  REGIONS_BY_COUNTRY,
-  SHIPPING_BY_COUNTRY,
-  ShippingMethod,
-  UPSELL_ITEM,
-  VAT_RATE,
-  ValidationErrors,
-  findCryptoOption,
-  formatArrivalRange,
-  formatCoinAmount,
-  formatMoney,
-  generateInvoiceId,
-  generateOrderNumber,
-  paymentHooks,
-  resolveInitialCheckoutItems,
-  resolveInitialRegionAndCurrency,
-  validateCheckoutForm,
-} from './data/checkoutData';
-import { PlexyBrandMark } from './components/Icons';
-import { CheckoutForm } from './components/CheckoutForm';
-import { OrderSummary } from './components/OrderSummary';
-import { CryptoInvoiceView } from './components/CryptoInvoiceView';
-import { FailedView, ProcessingView, SuccessView } from './components/StatusViews';
-import { PolicyModal } from './components/PolicyModal';
-import {
-  checkSupabaseInvoiceStatus,
-  checkSupabasePromoCode,
-} from './lib/supabaseCheckout';
+import { Switch, Route, useLocation, Redirect, Router as WouterRouter } from "wouter";
+import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from "react";
+import { useHead } from "@unhead/react";
+import { supabase } from "@/lib/supabase";
+import i18n from "@/lib/i18n";
+import { isValidLang } from "@/lib/detect-language";
+import { siteMetadata, siteStructuredData, buildCanonicalUrl } from "@/lib/site-document";
+import { queryClient } from "./lib/queryClient";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { ThemeProvider } from "@/components/theme-provider";
+import { AuthProvider, useAuth } from "@/lib/auth-context";
+import { EvmWalletProvider, useEvmWallet } from "@/lib/wallet-provider";
+import { CartProvider } from "@/hooks/use-shop-cart";
 
-const INITIAL_FORM: CheckoutFormState = {
-  email: '',
-  phoneCountryCode: '+234',
-  phone: '',
-  newsletter: true,
-  country: 'Nigeria',
-  firstName: '',
-  lastName: '',
-  address: '',
-  apartment: '',
-  city: '',
-  state: 'Federal Capital Territory',
-  postalCode: '',
-  deliveryInstructions: '',
-  sendAsGift: false,
-  giftRecipientName: '',
-  giftMessage: '',
-  useShippingAsBilling: true,
-  billing: {
-    country: 'Nigeria',
-    firstName: '',
-    lastName: '',
-    address: '',
-    apartment: '',
-    city: '',
-    state: 'Federal Capital Territory',
-    postalCode: '',
-  },
-};
+const LAZY_RELOAD_KEY = "pexly.lazy.reload_at";
+const LAZY_RELOAD_COOLDOWN_MS = 15_000;
 
-const FIELD_DOM_ID: Record<keyof ValidationErrors, string> = {
-  email: 'em',
-  phone: 'ph',
-  firstName: 'fn',
-  lastName: 'ln',
-  address: 'addr',
-  city: 'city',
-  billingFirstName: 'b-fn',
-  billingLastName: 'b-ln',
-  billingAddress: 'b-addr',
-  billingCity: 'b-city',
-};
-
-const INVOICE_SECONDS = 20 * 60;
-
-export interface CheckoutAppProps {
-  initialItems?: CartItem[];
-  initialCountry?: CountryName;
-  initialCurrency?: CurrencyCode;
+function isChunkLoadError(error: unknown): boolean {
+  const msg = error instanceof Error ? `${error.name} ${error.message}` : String(error ?? "");
+  return /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module|Outdated Optimize Dep|Loading chunk .* failed/i.test(
+    msg,
+  );
 }
 
-export default function App({
-  initialItems,
-  initialCountry,
-  initialCurrency,
-}: CheckoutAppProps = {}) {
-  const initialLocaleRef = useRef<{ country: CountryName; currency: CurrencyCode } | null>(
-    null
-  );
-  if (initialLocaleRef.current === null) {
-    const resolved = resolveInitialRegionAndCurrency();
-    const country = initialCountry ?? resolved.country;
-    const currency =
-      initialCurrency ??
-      (initialCountry ? REGION_BY_COUNTRY[initialCountry].defaultCurrency : resolved.currency);
-    initialLocaleRef.current = { country, currency };
-  }
-  const initialCartRef = useRef<{ items: CartItem[]; isSampleCart: boolean } | null>(null);
-  if (initialCartRef.current === null) {
-    initialCartRef.current = resolveInitialCheckoutItems(initialItems);
-  }
-  const [view, setView] = useState<CheckoutView>('checkout');
-  const [currency, setCurrency] = useState<CurrencyCode>(
-    initialLocaleRef.current.currency
-  );
-  const [form, setForm] = useState<CheckoutFormState>(() => {
-    const startCountry = initialLocaleRef.current!.country;
-    const startRegion = REGIONS_BY_COUNTRY[startCountry].options[0];
-    return {
-      ...INITIAL_FORM,
-      country: startCountry,
-      state: startRegion,
-      phoneCountryCode: DIAL_CODE_BY_COUNTRY[startCountry],
-      billing: {
-        ...INITIAL_FORM.billing,
-        country: startCountry,
-        state: startRegion,
-      },
-    };
-  });
-  const [errors, setErrors] = useState<ValidationErrors>({});
-  const [cartItems, setCartItems] = useState<CartItem[]>(initialCartRef.current.items);
-  const isSampleCart = initialCartRef.current.isSampleCart;
-  const [appliedPromo, setAppliedPromo] = useState<string | null>(null);
-  const [shippingMethodId, setShippingMethodId] =
-    useState<ShippingMethod['id']>('standard');
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethodId>('card');
-  const [selectedCoinId, setSelectedCoinId] = useState<string>('usdttrc20');
-  const [statusMessage, setStatusMessage] = useState<string>('');
-  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
-  const [activePolicy, setActivePolicy] = useState<PolicyType | null>(null);
-
-  // Crypto invoice session state
-  const [invoiceId, setInvoiceId] = useState<string>('');
-  const [invoiceAddress, setInvoiceAddress] = useState<string>('');
-  const [invoiceCryptoAmt, setInvoiceCryptoAmt] = useState<string>('');
-  const [remainingSeconds, setRemainingSeconds] = useState<number>(INVOICE_SECONDS);
-  const [confirmStep, setConfirmStep] = useState<number>(0);
-  const [confirmCount, setConfirmCount] = useState<number>(0);
-  const [partialInfo, setPartialInfo] = useState<{
-    received: string;
-    remaining: string;
-  } | null>(null);
-
-  // Completed / failed state
-  const [completedOrder, setCompletedOrder] = useState<CompletedOrder | null>(null);
-  const [failureInfo, setFailureInfo] = useState<{ title: string; message: string }>({
-    title: 'Payment failed',
-    message: 'We could not confirm your payment. Please try again.',
-  });
-
-  const timersRef = useRef<number[]>([]);
-  const countdownRef = useRef<number | null>(null);
-  const toastTimerRef = useRef<number | null>(null);
-
-  const subtotalNgn = cartItems.reduce(
-    (sum, item) => sum + item.unitPriceNgn * item.quantity,
-    0
-  );
-  const availableShipping = SHIPPING_BY_COUNTRY[form.country];
-  const selectedShipping =
-    availableShipping.find((m) => m.id === shippingMethodId) ?? availableShipping[0];
-  const selectedCoin = findCryptoOption(selectedCoinId);
-
-  const discountNgn = appliedPromo ? subtotalNgn * 0.1 : 0;
-  const discountedSubtotal = Math.max(0, subtotalNgn - discountNgn);
-  const taxNgn = cartItems.length > 0 ? discountedSubtotal * VAT_RATE : 0;
-  const shippingCostNgn = cartItems.length > 0 ? selectedShipping.costNgn : 0;
-  const orderTotalNgn = discountedSubtotal + taxNgn + shippingCostNgn;
-
-  const addressLine = [
-    form.address.trim(),
-    form.apartment.trim(),
-    form.city.trim(),
-    form.state,
-    form.country,
-  ]
-    .filter(Boolean)
-    .join(', ');
-
-  const billingAddressLine = form.useShippingAsBilling
-    ? undefined
-    : [
-        form.billing.address.trim(),
-        form.billing.apartment.trim(),
-        form.billing.city.trim(),
-        form.billing.state,
-        form.billing.country,
-      ]
-        .filter(Boolean)
-        .join(', ');
-
-  const clearTimers = useCallback(() => {
-    if (countdownRef.current !== null) {
-      window.clearInterval(countdownRef.current);
-      countdownRef.current = null;
+function trySinglePageReload(): boolean {
+  try {
+    const now = Date.now();
+    const last = Number(window.sessionStorage.getItem(LAZY_RELOAD_KEY) || "0");
+    if (!Number.isFinite(last) || now - last > LAZY_RELOAD_COOLDOWN_MS) {
+      window.sessionStorage.setItem(LAZY_RELOAD_KEY, String(now));
+      window.location.reload();
+      return true;
     }
-    timersRef.current.forEach((id) => window.clearTimeout(id));
-    timersRef.current = [];
-  }, []);
+  } catch {
+    // sessionStorage unavailable — avoid unguarded infinite reloads
+  }
+  return false;
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("vite:preloadError", (event) => {
+    event.preventDefault();
+    trySinglePageReload();
+  });
+}
+
+function lazyWithRetry<T extends React.ComponentType<any>>(
+  importer: () => Promise<{ default: T }>,
+): React.LazyExoticComponent<T> {
+  return lazy(async () => {
+    const delays = [250, 600];
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= delays.length; attempt++) {
+      try {
+        return await importer();
+      } catch (err) {
+        lastError = err;
+        if (attempt < delays.length && isChunkLoadError(err)) {
+          await new Promise((resolve) => setTimeout(resolve, delays[attempt]));
+          continue;
+        }
+        break;
+      }
+    }
+    if (isChunkLoadError(lastError) && trySinglePageReload()) {
+      return new Promise<{ default: T }>(() => {});
+    }
+    throw lastError;
+  });
+}
+
+// Deferred — invisible until triggered, no need to block initial paint
+const Toaster = lazyWithRetry(() => import("@/components/ui/toaster").then(m => ({ default: m.Toaster })));
+const SonnerToaster = lazyWithRetry(() => import("sonner").then(m => ({ default: m.Toaster })));
+import { AppHeader } from "@/components/app-header";
+import { PexlyFooter } from "@/components/pexly-footer";
+const LiveChatWidget = lazyWithRetry(() =>
+  import("@/components/live-chat/LiveChatWidget").then(m => ({ default: m.LiveChatWidget })),
+);
+const CookieConsent = lazyWithRetry(() => import("@/components/cookie-consent").then(m => ({ default: m.CookieConsent })));
+import { PageSkeleton, WalletPageSkeleton } from "@/components/page-skeleton";
+const PexlyHomepage = lazyWithRetry(() => import("@/pages/current-html/home").then(m => ({ default: m.PexlyHomepage })));
+const PhysicalProductsExport = lazyWithRetry(() => import("@/pages/current-html/physical-products").then(m => ({ default: m.PhysicalProductsExport })));
+const GiftCardsExport = lazyWithRetry(() => import("@/pages/current-html/gift-cards").then(m => ({ default: m.GiftCardsExport })));
+const GiftCardsAllPage = lazyWithRetry(() => import("@/pages/current-html/gift-cards-all").then(m => ({ default: m.GiftCardsAllPage })));
+const AboutUsExport = lazyWithRetry(() => import("@/pages/current-html/about-us").then(m => ({ default: m.AboutUsExport })));
+const TeamsExport = lazyWithRetry(() => import("@/pages/current-html/teams").then(m => ({ default: m.TeamsExport })));
+const CareerExport = lazyWithRetry(() => import("@/pages/current-html/career").then(m => ({ default: m.CareerExport })));
+const BlogsExport = lazyWithRetry(() => import("@/pages/current-html/blogs").then(m => ({ default: m.BlogsExport })));
+const VerifyEmail = lazyWithRetry(() => import("@/pages/verify-email").then(m => ({ default: m.VerifyEmail })));
+const PrivacyPage = lazyWithRetry(() => import("@/pages/legal-pages").then(m => ({ default: m.PrivacyPage })));
+const TermsPage = lazyWithRetry(() => import("@/pages/legal-pages").then(m => ({ default: m.TermsPage })));
+const RefundPolicyPage = lazyWithRetry(() => import("@/pages/legal-pages").then(m => ({ default: m.RefundPolicyPage })));
+const DisputeResolutionPage = lazyWithRetry(() => import("@/pages/legal-pages").then(m => ({ default: m.DisputeResolutionPage })));
+
+const SignIn = lazyWithRetry(() => import("@/pages/signin").then(m => ({ default: m.SignIn })));
+const SignUp = lazyWithRetry(() => import("@/pages/signup").then(m => ({ default: m.SignUp })));
+const Wallet = lazyWithRetry(() => import("@/pages/wallet"));
+const WalletToolsRouteProvider = lazyWithRetry(() =>
+  import("@/lib/evm-wallet-provider").then(module => ({ default: module.WalletToolsRouteProvider })),
+);
+const MobileTopup = lazyWithRetry(() => import("@/pages/mobile-topup"));
+const Support = lazyWithRetry(() => import("@/pages/support"));
+const SupportArticle = lazyWithRetry(() => import("@/pages/support-article"));
+const SupportCategory = lazyWithRetry(() => import("@/pages/support-category"));
+const Contact = lazyWithRetry(() => import("@/pages/contact"));
+const Checkout = lazyWithRetry(() => import("@/pages/checkout").then(m => ({ default: m.Checkout })));
+const CheckoutPayCrypto = lazyWithRetry(() => import("@/pages/checkout-pay-crypto").then(m => ({ default: m.CheckoutPayCrypto })));
+const PhysicalCheckout = lazyWithRetry(() =>
+  import("./physical-checkout/PhysicalCheckout").then(m => ({ default: m.default })),
+);
+const GiftCardBrowse = lazyWithRetry(() => import("@/pages/gift-card-browse").then(m => ({ default: m.GiftCardBrowse })));
+const GiftCardDetail = lazyWithRetry(() => import("@/pages/gift-card-detail").then(m => ({ default: m.GiftCardDetail })));
+const SearchPage = lazyWithRetry(() => import("@/pages/search").then(m => ({ default: m.SearchPage })));
+const ProductDetail = lazyWithRetry(() => import("@/pages/product-detail").then(m => ({ default: m.ProductDetail })));
+const ShopCategories = lazyWithRetry(() => import("@/pages/shop-categories").then(m => ({ default: m.ShopCategoriesPage })));
+const ShopCollection = lazyWithRetry(() => import("@/pages/shop-collection").then(m => ({ default: m.ShopCollectionPage })));
+import { GiftCardCartProvider } from "@/hooks/use-gift-card-cart";
+
+// ─── Route guard helpers ──────────────────────────────────────────────────────
+
+type LazyComponent = React.LazyExoticComponent<React.ComponentType<any>>;
+
+class AppErrorBoundary extends Component<
+  { children: ReactNode },
+  { hasError: boolean; message: string }
+> {
+  state = { hasError: false, message: "" };
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message || "Something went wrong." };
+  }
+
+  render() {
+    if (!this.state.hasError) return this.props.children;
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center px-6 py-16 text-center space-y-4">
+        <h2 className="text-2xl font-semibold text-foreground">Something went wrong loading this page</h2>
+        <p className="max-w-md text-sm text-muted-foreground">
+          A page module failed to load or updated in the background. Reload to get the latest version.
+        </p>
+        <button
+          type="button"
+          onClick={() => window.location.reload()}
+          className="inline-flex h-10 items-center justify-center rounded-full bg-primary px-6 text-sm font-semibold text-primary-foreground"
+        >
+          Reload page
+        </button>
+      </div>
+    );
+  }
+}
+
+/** Renders a lazy component with a skeleton fallback — no auth check. */
+function LazyRoute({
+  component: Component,
+  skeleton = <PageSkeleton />,
+}: {
+  component: LazyComponent;
+  skeleton?: React.ReactNode;
+}) {
+  return (
+    <Suspense fallback={skeleton}>
+      <Component />
+    </Suspense>
+  );
+}
+
+/**
+ * Checks the user's presence AND their Authenticator Assurance Level.
+ *
+ * Returns:
+ *   'pending'   — still resolving (show skeleton)
+ *   'authed'    — fully authenticated (AAL2, or no 2FA enrolled)
+ *   'needs-mfa' — AAL1 session exists but a verified TOTP factor is enrolled;
+ *                 the user must complete the second factor before proceeding
+ *   'unauthed'  — no session at all
+ *
+ * Per Supabase docs (supabase.com/docs/guides/auth/auth-mfa), the recommended
+ * gate check is getAuthenticatorAssuranceLevel() — "very fast (microseconds),
+ * rarely uses the network" — not listFactors() + status check.
+ */
+function useAuthGuard() {
+  const { user, loading } = useAuth();
+  const [state, setState] = useState<'pending' | 'authed' | 'needs-mfa' | 'unauthed'>('pending');
 
   useEffect(() => {
-    return () => {
-      clearTimers();
-      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
-    };
-  }, [clearTimers]);
+    if (loading) { setState('pending'); return; }
+    if (!user)   { setState('unauthed'); return; }
 
-  const showNotice = useCallback((msg: string) => {
-    setStatusMessage(msg);
-    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
-    if (msg) {
-      toastTimerRef.current = window.setTimeout(() => setStatusMessage(''), 5000);
-    }
-  }, []);
-
-  const handleFieldChange = useCallback(
-    <K extends keyof CheckoutFormState>(field: K, value: CheckoutFormState[K]) => {
-      setForm((prev) => ({ ...prev, [field]: value }));
-      if (field === 'country') {
-        const nextCountry = value as CountryName;
-        setCurrency(REGION_BY_COUNTRY[nextCountry].defaultCurrency);
+    let cancelled = false;
+    supabase.auth.mfa.getAuthenticatorAssuranceLevel().then(({ data, error }) => {
+      if (cancelled) return;
+      if (error || !data?.currentLevel) {
+        // Unknown/malformed assurance-level response — do not default to
+        // "authed". Treat exactly like a failed check (see .catch below).
+        setState('unauthed');
+        return;
       }
-      if (field === 'useShippingAsBilling' && value === true) {
-        setErrors((prev) => {
-          const next = { ...prev };
-          delete next.billingFirstName;
-          delete next.billingLastName;
-          delete next.billingAddress;
-          delete next.billingCity;
-          return next;
-        });
-      }
-      if (field in errors) {
-        setErrors((prev) => {
-          const next = { ...prev };
-          delete next[field as keyof ValidationErrors];
-          return next;
-        });
-      }
-    },
-    [errors]
-  );
-
-  const handleBillingFieldChange = useCallback(
-    <K extends keyof BillingAddress>(field: K, value: BillingAddress[K]) => {
-      setForm((prev) => ({
-        ...prev,
-        billing: { ...prev.billing, [field]: value },
-      }));
-      const errorKeyMap: Partial<Record<keyof BillingAddress, keyof ValidationErrors>> = {
-        firstName: 'billingFirstName',
-        lastName: 'billingLastName',
-        address: 'billingAddress',
-        city: 'billingCity',
-      };
-      const errorKey = errorKeyMap[field];
-      if (errorKey && errorKey in errors) {
-        setErrors((prev) => {
-          const next = { ...prev };
-          delete next[errorKey];
-          return next;
-        });
-      }
-    },
-    [errors]
-  );
-
-  const handleApplyPromo = async (code: string) => {
-    if (!code) {
-      showNotice('');
-      return;
-    }
-    if (DEMO_MODE) {
-      if (code.toUpperCase() === 'SAVE10') {
-        setAppliedPromo('SAVE10');
-        showNotice('Demo promo SAVE10 applied (10% off subtotal).');
+      if (data.currentLevel === 'aal1' && data.nextLevel === 'aal2') {
+        setState('needs-mfa');
+      } else if (data.currentLevel === 'aal2' && data.nextLevel === 'aal2') {
+        setState('authed'); // fully assured
+      } else if (data.currentLevel === 'aal1' && data.nextLevel === 'aal1') {
+        setState('authed'); // no 2FA enrolled — AAL1 is the max for this account
       } else {
-        showNotice('Discount codes are checked by Supabase in live mode. Try SAVE10.');
+        // Any other combination is an assurance state we don't recognize —
+        // fail closed rather than assume it's safe.
+        setState('unauthed');
       }
-      return;
-    }
+    }).catch(() => {
+      // Fail CLOSED: if the AAL check itself errors (network blip, stale
+      // client, Supabase outage), never treat that as "authenticated". An
+      // unknown assurance level must not grant access to protected routes.
+      if (!cancelled) setState('unauthed');
+    });
+    return () => { cancelled = true; };
+  }, [user, loading]);
 
-    try {
-      const result = await checkSupabasePromoCode(code, subtotalNgn);
-      if (result.valid && result.code) {
-        setAppliedPromo(result.code);
-        showNotice(`Promo ${result.code} applied.`);
-      } else {
-        showNotice(result.message ?? 'Discount code is invalid or expired.');
-      }
-    } catch {
-      showNotice('Could not verify discount code right now.');
-    }
-  };
+  return state;
+}
 
-  const completeOrder = useCallback(
-    (paidVia: string, activeInvoiceId: string) => {
-      clearTimers();
-      setCompletedOrder({
-        orderNumber: generateOrderNumber(),
-        invoiceId: activeInvoiceId,
-        items: cartItems.map((i) => ({ ...i })),
-        subtotalNgn,
-        discountNgn,
-        discountCode: appliedPromo ?? undefined,
-        taxNgn,
-        shippingCostNgn,
-        shippingLabel: selectedShipping.label,
-        shippingEstimate: selectedShipping.estimate,
-        shippingArrivalRange: formatArrivalRange(
-          selectedShipping.minBusinessDays,
-          selectedShipping.maxBusinessDays
-        ),
-        region: REGION_BY_COUNTRY[form.country].iso,
-        currency,
-        amountNgn: orderTotalNgn,
-        email: form.email.trim(),
-        phoneFull: `${form.phoneCountryCode} ${form.phone.trim()}`,
-        paidVia,
-        addressLine,
-        deliveryInstructions: form.deliveryInstructions.trim() || undefined,
-        billingAddressLine,
-        giftRecipientName: form.sendAsGift
-          ? form.giftRecipientName.trim() || undefined
-          : undefined,
-        giftMessage: form.sendAsGift
-          ? form.giftMessage.trim() || undefined
-          : undefined,
-      });
-      setView('success');
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    },
-    [
-      addressLine,
-      appliedPromo,
-      billingAddressLine,
-      cartItems,
-      clearTimers,
-      currency,
-      discountNgn,
-      form.country,
-      form.deliveryInstructions,
-      form.email,
-      form.giftMessage,
-      form.giftRecipientName,
-      form.phone,
-      form.phoneCountryCode,
-      form.sendAsGift,
-      orderTotalNgn,
-      selectedShipping.estimate,
-      selectedShipping.label,
-      selectedShipping.maxBusinessDays,
-      selectedShipping.minBusinessDays,
-      shippingCostNgn,
-      subtotalNgn,
-      taxNgn,
-    ]
-  );
+/**
+ * Requires an authenticated session with sufficient AAL.
+ * - While auth is resolving → shows skeleton.
+ * - Unauthenticated or needs-mfa → redirects to /signin (preserving return URL).
+ * - Authenticated (AAL2 or no 2FA enrolled) → renders the page.
+ */
+function ProtectedRoute({
+  component: Component,
+  skeleton = <PageSkeleton />,
+}: {
+  component: LazyComponent;
+  skeleton?: React.ReactNode;
+}) {
+  const guard = useAuthGuard();
+  const wallet = useEvmWallet();
+  const [location] = useLocation();
 
-  const triggerFailure = useCallback(
-    (title: string, message: string) => {
-      clearTimers();
-      setFailureInfo({ title, message });
-      setView('failed');
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    },
-    [clearTimers]
-  );
+  if (guard === 'pending') return <>{skeleton}</>;
 
-  const handleSubmit = async () => {
-    if (cartItems.length === 0) {
-      showNotice('Add at least one item to your cart before checking out.');
-      return;
-    }
+  if (guard !== 'authed') {
+    const returnTo = encodeURIComponent(location);
+    return <Redirect to={`/signin?redirect=${returnTo}`} />;
+  }
 
-    const nextErrors = validateCheckoutForm(form);
-    if (Object.keys(nextErrors).length > 0) {
-      setErrors(nextErrors);
-      const firstKey = Object.keys(nextErrors)[0] as keyof ValidationErrors;
-      const el = document.getElementById(FIELD_DOM_ID[firstKey]);
-      el?.focus();
-      showNotice('Fix the highlighted fields to continue.');
-      return;
-    }
-
-    const payload = {
-      region: REGION_BY_COUNTRY[form.country].iso,
-      currency,
-      amountNgn: orderTotalNgn,
-      amountLocal: Number((orderTotalNgn * CURRENCY_META[currency].rateFromNgn).toFixed(2)),
-      items: cartItems.map((i) => ({
-        id: i.id,
-        quantity: i.quantity,
-        unitPriceNgn: i.unitPriceNgn,
-        aliexpressProductId: i.aliexpressProductId,
-        aliexpressSkuAttr: i.aliexpressSkuAttr,
-      })),
-      discountCode: appliedPromo ?? undefined,
-      taxNgn,
-      email: form.email.trim(),
-      phone: `${form.phoneCountryCode} ${form.phone.trim()}`,
-      shipping: {
-        firstName: form.firstName.trim(),
-        lastName: form.lastName.trim(),
-        country: form.country,
-        state: form.state,
-        city: form.city.trim(),
-        address: form.address.trim(),
-        apartment: form.apartment.trim(),
-        postalCode: form.postalCode.trim(),
-        deliveryInstructions: form.deliveryInstructions.trim(),
-        method: selectedShipping.id,
-      },
-      billing: form.useShippingAsBilling
-        ? {
-            sameAsShipping: true,
-            country: form.country,
-            firstName: form.firstName.trim(),
-            lastName: form.lastName.trim(),
-            address: form.address.trim(),
-            apartment: form.apartment.trim(),
-            city: form.city.trim(),
-            state: form.state,
-            postalCode: form.postalCode.trim(),
-          }
-        : {
-            sameAsShipping: false,
-            country: form.billing.country,
-            firstName: form.billing.firstName.trim(),
-            lastName: form.billing.lastName.trim(),
-            address: form.billing.address.trim(),
-            apartment: form.billing.apartment.trim(),
-            city: form.billing.city.trim(),
-            state: form.billing.state,
-            postalCode: form.billing.postalCode.trim(),
-          },
-      gift: form.sendAsGift
-        ? {
-            recipientName: form.giftRecipientName.trim(),
-            message: form.giftMessage.trim(),
-          }
-        : undefined,
-    };
-
-    const newInvoiceId = generateInvoiceId();
-    setInvoiceId(newInvoiceId);
-    setIsSubmitting(true);
-    setStatusMessage('Starting secure payment…');
-
-    try {
-      if (paymentMethod === 'crypto') {
-        const res = await paymentHooks.crypto(payload, selectedCoin.id);
-        const activeInvoiceId = res?.invoiceId ?? newInvoiceId;
-        const amt =
-          res?.crypto?.payAmount ?? formatCoinAmount(orderTotalNgn, selectedCoin);
-        setInvoiceId(activeInvoiceId);
-        setInvoiceAddress(res?.crypto?.payAddress ?? selectedCoin.demoAddress);
-        setInvoiceCryptoAmt(amt);
-        setPartialInfo(null);
-        setConfirmStep(0);
-        setConfirmCount(0);
-        setRemainingSeconds(INVOICE_SECONDS);
-        setView('crypto');
-        setStatusMessage('');
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-
-        clearTimers();
-        countdownRef.current = window.setInterval(() => {
-          setRemainingSeconds((prev) => {
-            if (prev <= 1) {
-              triggerFailure(
-                'Payment expired',
-                'The time to send payment ran out. If you’ve already sent funds, contact support with your wallet address and transaction ID.'
-              );
-              return 0;
-            }
-            return prev - 1;
-          });
-        }, 1000);
-      } else {
-        const res = await paymentHooks[paymentMethod](payload);
-        const activeInvoiceId = res?.invoiceId ?? newInvoiceId;
-        setInvoiceId(activeInvoiceId);
-        setStatusMessage('');
-        if (res?.redirectUrl) {
-          window.location.assign(res.redirectUrl);
-          return;
-        }
-        setView('proc');
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-        if (DEMO_MODE) {
-          const viaLabel: Record<Exclude<PaymentMethodId, 'crypto'>, string> = {
-            card: 'Card or bank (Flutterwave)',
-            gpay: 'Google Pay',
-            depay: 'Crypto wallet (DePay)',
-          };
-          const t = window.setTimeout(() => {
-            completeOrder(viaLabel[paymentMethod], activeInvoiceId);
-          }, 2000);
-          timersRef.current.push(t);
-        }
-      }
-    } catch {
-      showNotice('Payment couldn’t start. Try again or choose another method.');
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  const handleCheckCryptoStatus = async () => {
-    if (DEMO_MODE || !invoiceId) return;
-    try {
-      const status = await checkSupabaseInvoiceStatus(invoiceId);
-      if (status.status === 'confirming') {
-        setConfirmStep(1);
-        setConfirmCount(status.confirmations ?? 1);
-      } else if (status.status === 'partially_paid' && status.receivedAmount && status.remainingAmount) {
-        setPartialInfo({
-          received: status.receivedAmount,
-          remaining: status.remainingAmount,
-        });
-      } else if (status.status === 'paid') {
-        setConfirmStep(3);
-        const amtDue = partialInfo ? partialInfo.remaining : invoiceCryptoAmt;
-        completeOrder(
-          `${amtDue} ${selectedCoin.symbol} (${selectedCoin.networkLabel})`,
-          invoiceId
-        );
-      } else if (status.status === 'expired' || status.status === 'failed') {
-        triggerFailure(
-          'Payment expired',
-          'The time to send payment ran out. If you’ve already sent funds, contact support with your wallet address and transaction ID.'
-        );
-      }
-    } catch {
-      showNotice('Could not refresh invoice status. Please try again.');
-    }
-  };
-
-  const handleSimulatePaid = () => {
-    clearTimers();
-    setConfirmStep(1);
-    setConfirmCount(1);
-
-    const t1 = window.setTimeout(() => setConfirmCount(2), 850);
-    const t2 = window.setTimeout(() => setConfirmCount(3), 1700);
-    const t3 = window.setTimeout(() => setConfirmStep(2), 2400);
-    const t4 = window.setTimeout(() => {
-      setConfirmStep(3);
-      const amtDue = partialInfo ? partialInfo.remaining : invoiceCryptoAmt;
-      completeOrder(
-        `${amtDue} ${selectedCoin.symbol} (${selectedCoin.networkLabel})`,
-        invoiceId
-      );
-    }, 3000);
-
-    timersRef.current.push(t1, t2, t3, t4);
-  };
-
-  const handleSimulateUnderpaid = () => {
-    const num = Number(invoiceCryptoAmt);
-    const received = (num * 0.6).toFixed(selectedCoin.decimals);
-    const remaining = (num - Number(received)).toFixed(selectedCoin.decimals);
-    setPartialInfo({ received, remaining });
-  };
-
-  const handleReset = () => {
-    clearTimers();
-    setView('checkout');
-    setCompletedOrder(null);
-    setPartialInfo(null);
-    setConfirmStep(0);
-    setConfirmCount(0);
-    setCartItems(INITIAL_CART_ITEMS);
-    setAppliedPromo(null);
-    setStatusMessage('');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-
-  const mobileCtaLabel =
-    cartItems.length === 0
-      ? 'Cart empty'
-      : paymentMethod === 'card'
-        ? `Pay ${formatMoney(orderTotalNgn, currency)}`
-        : paymentMethod === 'crypto'
-          ? 'Continue'
-          : paymentMethod === 'gpay'
-            ? 'Google Pay'
-            : 'Connect wallet';
+  if (!wallet.ready) return <>{skeleton}</>;
 
   return (
-    <div className="min-h-screen bg-[#fafbf8] text-[var(--color-ink)]">
-      <div
-        className={`mx-auto max-w-[1120px] px-4 pt-5 sm:px-5 ${
-          view === 'checkout' ? 'pb-28 lg:pb-12' : 'pb-12'
-        }`}
-      >
-        {/* Clean single-row checkout header with visual stepper */}
-        <header className="no-print mb-5 flex items-center justify-between gap-4 border-b border-[var(--color-hairline)] pb-4">
-          <div className="flex shrink-0 items-center">
-            <PlexyBrandMark className="h-auto w-[108px]" />
-          </div>
+    <Suspense fallback={skeleton}>
+      <WalletToolsRouteProvider>
+        <Component />
+      </WalletToolsRouteProvider>
+    </Suspense>
+  );
+}
 
-          <nav
-            className="hidden items-center gap-2 md:flex"
-            aria-label="Checkout progress"
-          >
-            {(['Shipping', 'Payment', 'Confirmation'] as const).map((label, idx) => {
-              const stepIndex =
-                view === 'checkout'
-                  ? 0
-                  : view === 'crypto' || view === 'proc' || view === 'failed'
-                    ? 1
-                    : 2;
-              const isDone = idx < stepIndex;
-              const isActive = idx === stepIndex;
-              return (
-                <div key={label} className="flex items-center gap-2">
-                  {idx > 0 && (
-                    <span
-                      className={`h-[1.5px] w-6 rounded-full transition-colors ${
-                        idx <= stepIndex ? 'bg-[#0a211f]' : 'bg-[var(--color-line)]'
-                      }`}
-                      aria-hidden="true"
-                    />
-                  )}
-                  <div className="flex items-center gap-1.5">
-                    <span
-                      className={`grid h-5 w-5 place-items-center rounded-full border text-[11px] font-bold transition-colors ${
-                        isDone
-                          ? 'border-[#0a211f] bg-[#0a211f] text-[#d8ff85]'
-                          : isActive
-                            ? 'border-[#0a211f] bg-[#d8ff85] text-[#0a211f]'
-                            : 'border-[#c4cabd] bg-white text-[var(--color-faint)]'
-                      }`}
-                    >
-                      {isDone ? (
-                        <HugeiconsIcon
-                          icon={Tick02Icon}
-                          size={12}
-                          strokeWidth={3}
-                          aria-hidden="true"
-                        />
-                      ) : (
-                        idx + 1
-                      )}
-                    </span>
-                    <span
-                      className={`text-[12.5px] whitespace-nowrap ${
-                        isActive
-                          ? 'font-semibold text-[var(--color-ink)]'
-                          : isDone
-                            ? 'font-medium text-[var(--color-sub)]'
-                            : 'text-[var(--color-faint)]'
-                      }`}
-                    >
-                      {label}
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
-          </nav>
+/**
+ * Redirects already-authenticated users away from auth pages (signin / signup).
+ * - While loading → shows skeleton so there's no flash of the auth form.
+ * - Authenticated (AAL2) → redirects to /wallet (or the ?redirect param).
+ * - Unauthenticated or needs-mfa → renders the auth page (user must complete TOTP).
+ */
+function AuthRoute({
+  component: LazyComponent,
+  skeleton = <PageSkeleton />,
+}: {
+  component: LazyComponent;
+  skeleton?: React.ReactNode;
+}) {
+  const guard = useAuthGuard();
+  const [location] = useLocation();
+  const oauthProvider = new URLSearchParams(location.split("?")[1] ?? "").get("oauth");
+  const isOAuthCallback = ["google", "wallet", "magiclink"].includes(oauthProvider ?? "");
+  const isSignInInProgress = (() => {
+    try {
+      return sessionStorage.getItem("pexly.oauth.intent") === "signin";
+    } catch {
+      return false;
+    }
+  })();
 
-          <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[13px] font-medium text-[var(--color-sub)]">
-            <HugeiconsIcon
-              icon={SecurityLockIcon}
-              size={14}
-              strokeWidth={1.85}
-              className="text-[var(--color-accent)]"
-              aria-hidden="true"
-            />
-            <span>Secure checkout</span>
-          </div>
-        </header>
+  if (guard === 'pending') return <>{skeleton}</>;
 
-        {/* Main checkout 2-column layout */}
-        {view === 'checkout' && (
-          <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-[minmax(0,1fr)_400px] lg:gap-7">
-            <CheckoutForm
-              form={form}
-              errors={errors}
-              currency={currency}
-              shippingMethods={availableShipping}
-              shippingMethodId={shippingMethodId}
-              paymentMethod={paymentMethod}
-              selectedCoinId={selectedCoinId}
-              orderTotalNgn={orderTotalNgn}
-              onFieldChange={handleFieldChange}
-              onBillingFieldChange={handleBillingFieldChange}
-              onShippingChange={(id) => {
-                setShippingMethodId(id);
-                setStatusMessage('');
-              }}
-              onPaymentMethodChange={(m) => {
-                setPaymentMethod(m);
-                setStatusMessage('');
-              }}
-              onCoinChange={(coinId) => {
-                setSelectedCoinId(coinId);
-                setStatusMessage('');
-              }}
-            />
+  // OAuth callbacks must render the auth page long enough to validate the
+  // provider account and complete MFA. Redirecting immediately here would
+  // bypass the callback page before it can reject an account that has not
+  // completed Pexly registration.
+  if (guard === 'authed' && !isOAuthCallback && !isSignInInProgress) {
+    const params = new URLSearchParams(location.split("?")[1] ?? "");
+    const raw = params.get("redirect") ?? "/wallet";
+    const redirect = raw.startsWith("/") && !raw.startsWith("//") ? raw : "/wallet";
+    return <Redirect to={redirect} />;
+  }
 
-            <OrderSummary
-              items={cartItems}
-              currency={currency}
-              upsellItem={
-                isSampleCart && !cartItems.some((item) => item.id === UPSELL_ITEM.id)
-                  ? UPSELL_ITEM
-                  : null
-              }
-              subtotalNgn={subtotalNgn}
-              discountNgn={discountNgn}
-              appliedPromo={appliedPromo}
-              taxNgn={taxNgn}
-              shippingCostNgn={shippingCostNgn}
-              orderTotalNgn={orderTotalNgn}
-              paymentMethod={paymentMethod}
-              statusMessage={statusMessage}
-              isSubmitting={isSubmitting}
-              onItemQuantityChange={(id, nextQty) => {
-                setCartItems((prev) =>
-                  prev.map((item) =>
-                    item.id === id ? { ...item, quantity: nextQty } : item
-                  )
-                );
-                setStatusMessage('');
-              }}
-              onRemoveItem={(id) => {
-                setCartItems((prev) => prev.filter((item) => item.id !== id));
-                setStatusMessage('');
-              }}
-              onAddUpsellItem={(item) => {
-                setCartItems((prev) =>
-                  prev.some((existing) => existing.id === item.id)
-                    ? prev
-                    : [...prev, { ...item }]
-                );
-                showNotice(`${item.name} added to your order.`);
-              }}
-              onRestoreCart={() => {
-                setCartItems(INITIAL_CART_ITEMS);
-                setStatusMessage('');
-              }}
-              onApplyPromo={handleApplyPromo}
-              onRemovePromo={() => {
-                setAppliedPromo(null);
-                showNotice('Discount code removed.');
-              }}
-              onOpenPolicy={setActivePolicy}
-              onSubmit={handleSubmit}
-            />
-          </div>
-        )}
+  return (
+    <Suspense fallback={skeleton}>
+      <LazyComponent />
+    </Suspense>
+  );
+}
 
-        {/* Crypto invoice view */}
-        {view === 'crypto' && (
-          <CryptoInvoiceView
-            coin={selectedCoin}
-            currency={currency}
-            invoiceId={invoiceId}
-            payAddress={invoiceAddress || selectedCoin.demoAddress}
-            items={cartItems}
-            orderAmountNgn={orderTotalNgn}
-            initialCryptoAmount={invoiceCryptoAmt}
-            email={form.email.trim()}
-            shippingLabel={selectedShipping.label}
-            shippingAddressLine={addressLine}
-            confirmStep={confirmStep}
-            confirmCount={confirmCount}
-            remainingSeconds={remainingSeconds}
-            totalSeconds={INVOICE_SECONDS}
-            partialInfo={partialInfo}
-            onCheckStatus={handleCheckCryptoStatus}
-            onBack={() => {
-              clearTimers();
-              setView('checkout');
-            }}
-            onSimulatePaid={handleSimulatePaid}
-            onSimulateUnderpaid={handleSimulateUnderpaid}
-            onSimulateExpire={() =>
-              triggerFailure(
-                'Payment expired',
-                'The time to send payment ran out. If you’ve already sent funds, contact support with your wallet address and transaction ID.'
-              )
-            }
-          />
-        )}
+// ─────────────────────────────────────────────────────────────────────────────
 
-        {/* Processing view */}
-        {view === 'proc' && <ProcessingView />}
+function AppRoutes() {
+  return (
+    <Switch>
+      <Route path="/">{() => <LazyRoute component={PexlyHomepage} />}</Route>
+      <Route path="/gift-cards/browse">{() => <LazyRoute component={GiftCardBrowse} />}</Route>
+      <Route path="/gift-cards/all">{() => <LazyRoute component={GiftCardsAllPage} />}</Route>
+      <Route path="/gift-cards/:id">{() => <LazyRoute component={GiftCardDetail} />}</Route>
+      <Route path="/gift-cards">{() => <LazyRoute component={GiftCardsExport} />}</Route>
+      <Route path="/shop/categories">{() => <LazyRoute component={ShopCategories} />}</Route>
+      <Route path="/shop/collection/:handle">{() => <LazyRoute component={ShopCollection} />}</Route>
+      <Route path="/shop/product/:id">{() => <LazyRoute component={ProductDetail} />}</Route>
+      <Route path="/shop">{() => <LazyRoute component={PhysicalProductsExport} />}</Route>
+      <Route path="/search">{() => <LazyRoute component={SearchPage} />}</Route>
+      <Route path="/about-us">{() => <LazyRoute component={AboutUsExport} />}</Route>
+      <Route path="/about-us.html">{() => <Redirect to="/about-us" />}</Route>
+      <Route path="/about">{() => <Redirect to="/about-us" />}</Route>
+      <Route path="/teams">{() => <LazyRoute component={TeamsExport} />}</Route>
+      <Route path="/teams.html">{() => <Redirect to="/teams" />}</Route>
+      <Route path="/team">{() => <Redirect to="/teams" />}</Route>
+      <Route path="/career">{() => <LazyRoute component={CareerExport} />}</Route>
+      <Route path="/career.html">{() => <Redirect to="/career" />}</Route>
+      <Route path="/careers">{() => <Redirect to="/career" />}</Route>
+      <Route path="/blogs">{() => <LazyRoute component={BlogsExport} />}</Route>
+      <Route path="/blogs.html">{() => <Redirect to="/blogs" />}</Route>
+      <Route path="/blog">{() => <Redirect to="/blogs" />}</Route>
+      <Route path="/support">{() => <LazyRoute component={Support} />}</Route>
+      <Route path="/support/article/:slug">{() => <LazyRoute component={SupportArticle} />}</Route>
+      <Route path="/support/:category">{() => <LazyRoute component={SupportCategory} />}</Route>
+      <Route path="/contact">{() => <LazyRoute component={Contact} />}</Route>
+      <Route path="/privacy">{() => <LazyRoute component={PrivacyPage} />}</Route>
+      <Route path="/terms">{() => <LazyRoute component={TermsPage} />}</Route>
+      <Route path="/refund-policy">{() => <LazyRoute component={RefundPolicyPage} />}</Route>
+      <Route path="/dispute-resolution">{() => <LazyRoute component={DisputeResolutionPage} />}</Route>
+      <Route path="/disputes">{() => <Redirect to="/dispute-resolution" />}</Route>
+      <Route path="/verify-email">{() => <LazyRoute component={VerifyEmail} />}</Route>
 
-        {/* Order confirmation receipt */}
-        {view === 'success' && completedOrder && (
-          <SuccessView order={completedOrder} onReset={handleReset} />
-        )}
+      <Route path="/signin">{() => <AuthRoute component={SignIn} />}</Route>
+      <Route path="/signup">{() => <AuthRoute component={SignUp} />}</Route>
 
-        {/* Failed / expired view */}
-        {view === 'failed' && (
-          <FailedView
-            title={failureInfo.title}
-            message={failureInfo.message}
-            onRetry={() => {
-              setView('checkout');
-              setTimeout(() => handleSubmit(), 0);
-            }}
-            onChooseOther={() => setView('checkout')}
-          />
-        )}
-      </div>
+      <Route path="/dashboard">{() => <Redirect to="/wallet" />}</Route>
+      <Route path="/wallet">{() => <ProtectedRoute component={Wallet} skeleton={<WalletPageSkeleton />} />}</Route>
+      {/* Mobile top-up is public: no sign-in needed, so it lives outside /wallet */}
+      <Route path="/mobile-topup">{() => <LazyRoute component={MobileTopup} />}</Route>
+      <Route path="/wallet/mobile-topup">{() => <Redirect to="/mobile-topup" />}</Route>
+      <Route path="/mobile-top-up">{() => <Redirect to="/mobile-topup" />}</Route>
+      <Route path="/checkout">{() => <LazyRoute component={Checkout} />}</Route>
+      <Route path="/checkout/physical">{() => <LazyRoute component={PhysicalCheckout} />}</Route>
+      <Route path="/checkout/pay/crypto">{() => <LazyRoute component={CheckoutPayCrypto} />}</Route>
+      <Route><Redirect to="/" /></Route>
+    </Switch>
+  );
+}
 
-      {/* Policy modal dialog */}
-      <PolicyModal policy={activePolicy} onClose={() => setActivePolicy(null)} />
-
-      {/* Mobile toast message */}
-      {view === 'checkout' && statusMessage && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="no-print fixed bottom-[82px] left-4 right-4 z-40 rounded-[8px] bg-[#0a211f] px-3.5 py-2.5 text-[13.5px] text-white shadow-lg lg:hidden"
-        >
-          {statusMessage}
-        </div>
+function AppContent() {
+  const [location] = useLocation();
+  const routePath = (location.split("?")[0] || "/").replace(/\.html$/i, "") || "/";
+  const routeCanonical = buildCanonicalUrl(routePath);
+  useHead({
+    meta: [{ property: "og:url", content: routeCanonical }],
+    link: [{ rel: "canonical", key: "canonical", href: routeCanonical }],
+  });
+  const isHomepage = location === "/";
+  const isPhysicalProductsPage =
+    location === "/shop" ||
+    location.startsWith("/shop/categories") ||
+    location.startsWith("/shop/collection");
+  const isGiftCardsTemplatePage = location === "/gift-cards" || location === "/gift-cards/all" || location === "/mobile-topup";
+  const showMarketplaceChat = isPhysicalProductsPage || isGiftCardsTemplatePage;
+  const isStandaloneCompanyPage = [
+    "/about", "/about-us", "/about-us.html",
+    "/blogs", "/blogs.html", "/blog",
+    "/career", "/career.html", "/careers",
+    "/teams", "/teams.html", "/team",
+  ].includes(location);
+  const hideShell = isHomepage || isStandaloneCompanyPage || isPhysicalProductsPage || isGiftCardsTemplatePage;
+  const isAuthPage = /(?:^|\/)(?:signin|signup)\/?$/.test(location);
+  return (
+    <div className="app-shell flex min-h-[100dvh] w-full flex-col pt-[58px] max-[991px]:pt-[44px]">
+      {/* The shared header is the single source of truth on every route. */}
+      <div className="export-page app-header-scope"><AppHeader /></div>
+      <main className="flex-1 flex flex-col">
+        <AppErrorBoundary>
+          <AppRoutes />
+        </AppErrorBoundary>
+      </main>
+      {!isAuthPage && <div className="export-page app-footer-scope"><PexlyFooter /></div>}
+      {showMarketplaceChat && (
+        <Suspense fallback={null}>
+          <LiveChatWidget />
+        </Suspense>
       )}
 
-      {/* Mobile sticky bottom checkout bar */}
-      {view === 'checkout' && (
-        <div className="no-print fixed bottom-0 left-0 right-0 z-30 flex items-center gap-3.5 border-t border-[var(--color-hairline)] bg-white/95 px-4 py-3 backdrop-blur-md lg:hidden">
-          <div className="shrink-0">
-            <span className="block text-[11.5px] leading-tight text-[var(--color-faint)]">
-              Total ({currency})
-            </span>
-            <span className="text-[16px] font-semibold text-[var(--color-ink)] tabular-nums">
-              {formatMoney(orderTotalNgn, currency)}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={handleSubmit}
-            disabled={isSubmitting || cartItems.length === 0}
-            className={`flex h-[44px] flex-1 items-center justify-center whitespace-nowrap px-4 text-[14.5px] ${
-              paymentMethod === 'gpay' ? 'btn-gpay' : 'btn-primary'
-            }`}
-          >
-            {isSubmitting ? 'Starting…' : mobileCtaLabel}
-          </button>
-        </div>
-      )}
+      <Suspense fallback={null}><Toaster /></Suspense>
+      <Suspense fallback={null}><SonnerToaster position="top-center" richColors /></Suspense>
     </div>
   );
 }
+
+function getInitialLangBase(): string | null {
+  const seg = window.location.pathname.split("/").filter(Boolean)[0];
+  return isValidLang(seg) ? `/${seg}` : null;
+}
+
+function App() {
+  useHead({
+    title: siteMetadata.title,
+    htmlAttrs: { lang: "en-US" },
+    meta: [
+      { name: "description", content: siteMetadata.description },
+      { name: "color-scheme", content: "light" },
+      { property: "og:title", content: siteMetadata.title },
+      { property: "og:description", content: siteMetadata.description },
+      { property: "og:type", content: "website" },
+      { property: "og:url", content: siteMetadata.url },
+      { property: "og:image", content: siteMetadata.image },
+      { property: "og:image:width", content: "1200" },
+      { property: "og:image:height", content: "630" },
+      { property: "og:image:alt", content: siteMetadata.imageAlt },
+      { property: "og:site_name", content: siteMetadata.siteName },
+      { name: "twitter:card", content: "summary_large_image" },
+      { name: "twitter:title", content: siteMetadata.title },
+      { name: "twitter:description", content: siteMetadata.description },
+      { name: "twitter:image", content: siteMetadata.image },
+      { name: "twitter:image:alt", content: siteMetadata.imageAlt },
+    ],
+    link: [
+      {
+        rel: "canonical",
+        key: "canonical",
+        href: siteMetadata.url,
+      },
+      {
+        rel: "icon",
+        type: "image/webp",
+        href: `${import.meta.env.BASE_URL}favicon.webp`,
+      },
+    ],
+    script: [
+      {
+        type: "application/ld+json",
+        innerHTML: JSON.stringify(siteStructuredData).replaceAll("<", "\\u003c"),
+      },
+    ],
+  });
+
+  // The URL is normalized in main.tsx before React and Wouter mount.
+  // Keep the router base derived from that already-normalized URL.
+  const langBase = getInitialLangBase() ?? "";
+
+  useEffect(() => {
+    i18n.changeLanguage(langBase ? langBase.slice(1) : "en");
+  }, [langBase]);
+
+  const isHelp = window.location.hostname === "help.pexly.app";
+
+  return (
+    <WouterRouter base={langBase}>
+      <QueryClientProvider client={queryClient}>
+        <EvmWalletProvider>
+          <ThemeProvider>
+            <AuthProvider>
+              <GiftCardCartProvider>
+                <CartProvider>
+                  <TooltipProvider>
+                    {isHelp ? (
+                      <div className="app-shell flex min-h-[100dvh] w-full flex-col pt-[58px] max-[991px]:pt-[44px]">
+                        <div className="export-page app-header-scope"><AppHeader /></div>
+                        <main className="flex flex-1 flex-col">
+                          <Suspense fallback={<PageSkeleton />}><Support /></Suspense>
+                        </main>
+                        <div className="export-page app-footer-scope"><PexlyFooter /></div>
+                      </div>
+                    ) : (
+                      <AppContent />
+                    )}
+                    <CookieConsent />
+                  </TooltipProvider>
+                </CartProvider>
+              </GiftCardCartProvider>
+            </AuthProvider>
+          </ThemeProvider>
+        </EvmWalletProvider>
+      </QueryClientProvider>
+    </WouterRouter>
+  );
+}
+
+export default App;
