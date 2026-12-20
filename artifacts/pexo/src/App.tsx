@@ -371,6 +371,7 @@ function AppContent() {
     location.startsWith("/shop/collection");
   const isGiftCardsTemplatePage = location === "/gift-cards" || location === "/gift-cards/all" || location === "/mobile-topup";
   const showMarketplaceChat = isPhysicalProductsPage || isGiftCardsTemplatePage;
+  const isPhysicalCheckoutPage = routePath === "/checkout/physical";
   const isStandaloneCompanyPage = [
     "/about", "/about-us", "/about-us.html",
     "/blogs", "/blogs.html", "/blog",
@@ -380,15 +381,15 @@ function AppContent() {
   const hideShell = isHomepage || isStandaloneCompanyPage || isPhysicalProductsPage || isGiftCardsTemplatePage;
   const isAuthPage = /(?:^|\/)(?:signin|signup)\/?$/.test(location);
   return (
-    <div className="app-shell flex min-h-[100dvh] w-full flex-col pt-[58px] max-[991px]:pt-[44px]">
+    <div className={`app-shell flex min-h-[100dvh] w-full flex-col ${isPhysicalCheckoutPage ? "" : "pt-[58px] max-[991px]:pt-[44px]"}`}>
       {/* The shared header is the single source of truth on every route. */}
-      <div className="export-page app-header-scope"><AppHeader /></div>
+      {!isPhysicalCheckoutPage && <div className="export-page app-header-scope"><AppHeader /></div>}
       <main className="flex-1 flex flex-col">
         <AppErrorBoundary>
           <AppRoutes />
         </AppErrorBoundary>
       </main>
-      {!isAuthPage && <div className="export-page app-footer-scope"><PexlyFooter /></div>}
+      {!isAuthPage && !isPhysicalCheckoutPage && <div className="export-page app-footer-scope"><PexlyFooter /></div>}
       {showMarketplaceChat && (
         <Suspense fallback={null}>
           <LiveChatWidget />
