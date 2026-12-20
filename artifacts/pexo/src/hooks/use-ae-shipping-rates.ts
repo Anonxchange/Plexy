@@ -69,6 +69,93 @@ export function useAeShippingRates() {
     }
   }, []);
 
+  const fetchRatesForItems = useCallback(async (
+    args: {
+      items: Array<{ productId: string; skuId?: string; quantity?: number }>;
+      country: string;
+    },
+  ) => {
+    const id = ++requestId.current;
+    if (!isSupabaseConfigured()) {
+      setRates([]);
+      setError(null);
+      setIsLoading(false);
+      return;
+    }
+    setIsLoading(true);
+    setError(null);
+    try {
+      const supabase = await getSupabase();
+      const responses = await Promise.all(args.items.map((item) =>
+        supabase.functions.invoke("ae-shipping", {
+          body: {
+            product_id: item.productId,
+            sku_id: item.skuId ?? "",
+            country: args.country,
+            quantity: item.quantity ?? 1,
+          },
+        }),
+      ));
+
+      if (id !== requestId.current) return;
+      const firstError = responses.find(({ error }) => error)?.error;
+      if (firstError) throw firstError;
+
+      const merged = new Map<string, AeShippingRate>();
+      for (const { data } of responses) {
+        const options: any[] = Array.isArray(data?.options) ? data.options : [];
+        for (const option of options) {
+          const methodName = normalizeShippingMethodName(option.method);
+          const key = methodName.toLowerCase();
+          const fee = option.free ? 0 : option.fee_usd ?? null;
+          const existing = merged.get(key);
+          if (!existing) {
+            merged.set(key, {
+              logisticName: methodName,
+              logisticAftName: methodName,
+              minDeliveryTime: option.min_days ?? null,
+              maxDeliveryTime: option.max_days ?? null,
+              logisticPrice: fee,
+              logisticPriceCur: "USD",
+              free: !!option.free,
+            });
+            continue;
+          }
+
+          const existingFee = existing.logisticPrice;
+          const nextFee =
+            existingFee === null || fee === null
+              ? null
+              : existingFee + fee;
+          merged.set(key, {
+            ...existing,
+            minDeliveryTime:
+              existing.minDeliveryTime === null
+                ? option.min_days ?? null
+                : option.min_days === null || option.min_days === undefined
+                  ? existing.minDeliveryTime
+                  : Math.min(existing.minDeliveryTime, option.min_days),
+            maxDeliveryTime:
+              existing.maxDeliveryTime === null
+                ? option.max_days ?? null
+                : option.max_days === null || option.max_days === undefined
+                  ? existing.maxDeliveryTime
+                  : Math.max(existing.maxDeliveryTime, option.max_days),
+            logisticPrice: nextFee,
+            free: existing.free && !!option.free,
+          });
+        }
+      }
+      setRates([...merged.values()]);
+    } catch (e) {
+      if (id !== requestId.current) return;
+      setRates([]);
+      setError((e as Error)?.message || "Could not load shipping rates");
+    } finally {
+      if (id === requestId.current) setIsLoading(false);
+    }
+  }, []);
+
   const reset = useCallback(() => {
     requestId.current++;
     setRates([]);
@@ -76,5 +163,5 @@ export function useAeShippingRates() {
     setIsLoading(false);
   }, []);
 
-  return { rates, isLoading, error, fetchRates, reset };
+  return { rates, isLoading, error, fetchRates, fetchRatesForItems, reset };
 }

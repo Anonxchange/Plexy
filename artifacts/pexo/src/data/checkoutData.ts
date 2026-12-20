@@ -194,7 +194,7 @@ export function resolveInitialCheckoutItems(propItems?: CartItem[]): {
 }
 
 export interface ShippingMethod {
-  id: 'standard' | 'priority';
+  id: string;
   label: string;
   estimate: string;
   minBusinessDays: number;

@@ -3,6 +3,7 @@ import { HugeiconsIcon } from '@hugeicons/react';
 import { SecurityLockIcon, Tick02Icon } from '@hugeicons/core-free-icons';
 import {
   BillingAddress,
+  COUNTRY_LIST,
   CURRENCY_META,
   CartItem,
   CheckoutFormState,
@@ -43,6 +44,7 @@ import {
   checkSupabaseInvoiceStatus,
   checkSupabasePromoCode,
 } from '../lib/supabaseCheckout';
+import { useAeShippingRates } from '../hooks/use-ae-shipping-rates';
 
 const INITIAL_FORM: CheckoutFormState = {
   email: '',
@@ -169,11 +171,51 @@ export default function PhysicalCheckout({
   const countdownRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
+  const aeShipping = useAeShippingRates();
+  useEffect(() => {
+    const countryIso = COUNTRY_LIST.find((country) => country.name === form.country)?.iso;
+    const shippingItems = cartItems
+      .filter((item) => item.aliexpressProductId)
+      .map((item) => ({
+        productId: item.aliexpressProductId!,
+        skuId: item.aliexpressSkuAttr,
+        quantity: item.quantity,
+      }));
+    if (!countryIso || shippingItems.length === 0) {
+      aeShipping.reset();
+      return;
+    }
+    void aeShipping.fetchRatesForItems({ items: shippingItems, country: countryIso });
+    return aeShipping.reset;
+  }, [cartItems, form.country, aeShipping.fetchRatesForItems, aeShipping.reset]);
+
+  useEffect(() => {
+    if (aeShipping.rates.length > 0) {
+      setShippingMethodId('live-0');
+    }
+  }, [aeShipping.rates]);
+
   const subtotalNgn = cartItems.reduce(
     (sum, item) => sum + item.unitPriceNgn * item.quantity,
     0
   );
-  const availableShipping = SHIPPING_BY_COUNTRY[form.country];
+  const liveShippingMethods: ShippingMethod[] = aeShipping.rates
+    .filter((rate) => rate.logisticPrice !== null)
+    .map((rate, index) => ({
+      id: `live-${index}`,
+      label: rate.logisticAftName || rate.logisticName,
+      estimate: formatArrivalRange(
+        rate.minDeliveryTime ?? 7,
+        rate.maxDeliveryTime ?? rate.minDeliveryTime ?? 20,
+      ),
+      minBusinessDays: rate.minDeliveryTime ?? 7,
+      maxBusinessDays: rate.maxDeliveryTime ?? rate.minDeliveryTime ?? 20,
+      costNgn: (rate.logisticPrice ?? 0) / CURRENCY_META.USD.rateFromNgn,
+    }));
+  const availableShipping =
+    liveShippingMethods.length > 0
+      ? liveShippingMethods
+      : SHIPPING_BY_COUNTRY[form.country];
   const selectedShipping =
     availableShipping.find((m) => m.id === shippingMethodId) ?? availableShipping[0];
   const selectedCoin = findCryptoOption(selectedCoinId);

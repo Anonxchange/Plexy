@@ -1143,6 +1143,8 @@ export function ProductDetail() {
         price: currentPrice,
         currency: currentCurrency,
         image: itemImage,
+        aliexpressProductId: product.id,
+        aliexpressSkuAttr: targetVariantId,
       },
       quantity,
     );
@@ -1185,9 +1187,12 @@ export function ProductDetail() {
             currency: currentCurrency,
             quantity,
             image: itemImage,
+            aliexpressProductId: product.id,
+            aliexpressSkuAttr: targetVariantId,
           },
         ],
         false,
+        money.currency,
       );
       openCartCheckout(order);
     } catch (err: any) {

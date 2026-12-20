@@ -11,6 +11,8 @@ export interface CartItem {
   quantity: number;
   image?: string;
   availableForSale?: boolean;
+  aliexpressProductId?: string;
+  aliexpressSkuAttr?: string;
 }
 
 interface CartContextType {

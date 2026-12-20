@@ -241,7 +241,7 @@ export function CartSheet({
                       if (checkoutUrl && !isLoading && !marketError && !shopUnavailable) {
                         if (checkoutUrl === "/checkout") {
                           try {
-                            const order = shopCartOrder(items);
+                            const order = shopCartOrder(items, true, money.currency);
                             setIsOpen(false);
                             openCartCheckout(order);
                           } catch (err: any) {

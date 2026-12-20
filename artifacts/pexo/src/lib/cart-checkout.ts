@@ -25,7 +25,8 @@ function openPhysicalCheckout(order: CartPendingOrder): void {
     throw new Error("The physical checkout cart is empty.");
   }
 
-  const currency = order.currency.toUpperCase();
+  const displayCurrency = String(order.metadata.displayCurrency ?? order.currency).toUpperCase();
+  const currency = displayCurrency;
   const currencyMeta = CURRENCY_META[currency];
   if (!currencyMeta) {
     throw new Error(`The physical checkout does not support ${currency}.`);
@@ -37,8 +38,11 @@ function openPhysicalCheckout(order: CartPendingOrder): void {
     }
     const value = item as Record<string, unknown>;
     const unitPrice = Number(value.unitPrice);
+    const sourceCurrency = String(value.sourceCurrency ?? order.currency).toUpperCase();
+    const sourceCurrencyMeta = CURRENCY_META[sourceCurrency];
     const quantity = Number(value.quantity);
-    if (!Number.isFinite(unitPrice) || unitPrice < 0 ||
+    if (!sourceCurrencyMeta ||
+        !Number.isFinite(unitPrice) || unitPrice < 0 ||
         !Number.isInteger(quantity) || quantity < 1) {
       throw new Error("A physical checkout item has invalid pricing or quantity.");
     }
@@ -49,11 +53,17 @@ function openPhysicalCheckout(order: CartPendingOrder): void {
       variant: String(value.variantId ?? "Standard option"),
       icon: "jar",
       imageUrl: order.image,
-      unitPriceNgn: unitPrice / currencyMeta.rateFromNgn,
+      unitPriceNgn: unitPrice / sourceCurrencyMeta.rateFromNgn,
       quantity,
       maxQty: 99,
-      aliexpressProductId: String(value.id ?? value.variantId ?? ""),
-      aliexpressSkuAttr: String(value.variantId ?? ""),
+      aliexpressProductId:
+        typeof value.aliexpressProductId === "string"
+          ? value.aliexpressProductId
+          : String(value.variantId ?? ""),
+      aliexpressSkuAttr:
+        typeof value.aliexpressSkuAttr === "string"
+          ? value.aliexpressSkuAttr
+          : String(value.variantId ?? ""),
     };
   });
 
@@ -81,7 +91,11 @@ export function openCartCheckout(order: CartPendingOrder) {
   window.location.assign(url.pathname + url.search);
 }
 
-export function shopCartOrder(items: CartItem[], fromCart = true): CartPendingOrder {
+export function shopCartOrder(
+  items: CartItem[],
+  fromCart = true,
+  displayCurrency?: string,
+): CartPendingOrder {
   if (!items.length) throw new Error("Your shop cart is empty.");
   const amount = items.reduce((total, item) => {
     const unit = Number(item.price);
@@ -102,6 +116,7 @@ export function shopCartOrder(items: CartItem[], fromCart = true): CartPendingOr
     metadata: {
       service: "shop_order",
       fromCart,
+      displayCurrency: displayCurrency?.toUpperCase(),
       quantity,
       items: items.map((item) => ({
         id: item.id,
@@ -109,6 +124,9 @@ export function shopCartOrder(items: CartItem[], fromCart = true): CartPendingOr
         title: item.title,
         unitPrice: Number(item.price),
         quantity: item.quantity,
+        sourceCurrency: item.currency,
+        aliexpressProductId: item.aliexpressProductId,
+        aliexpressSkuAttr: item.aliexpressSkuAttr,
       })),
     },
   };
