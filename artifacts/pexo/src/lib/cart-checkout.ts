@@ -1,5 +1,6 @@
 import { getLocalizedCheckoutPath } from "@/lib/checkout-navigation";
 import { getExchangeRates } from "@/lib/crypto-prices";
+import { CURRENCY_META } from "@/data/countries";
 import type { GiftCardCartItem } from "@/hooks/use-gift-card-cart";
 import type { SavedTopup } from "@/hooks/use-topup-cart";
 
@@ -15,10 +16,60 @@ export interface CartPendingOrder {
   metadata: Record<string, unknown>;
 }
 
+const PHYSICAL_CHECKOUT_STORAGE_KEY = "plexy_physical_checkout_items";
+
+function openPhysicalCheckout(order: CartPendingOrder): void {
+  const items = order.metadata.items;
+  if (!Array.isArray(items) || items.length === 0) {
+    throw new Error("The physical checkout cart is empty.");
+  }
+
+  const currency = order.currency.toUpperCase();
+  const currencyMeta = CURRENCY_META[currency];
+  if (!currencyMeta) {
+    throw new Error(`The physical checkout does not support ${currency}.`);
+  }
+
+  const physicalItems = items.map((item) => {
+    if (!item || typeof item !== "object") {
+      throw new Error("A physical checkout item is invalid.");
+    }
+    const value = item as Record<string, unknown>;
+    const unitPrice = Number(value.unitPrice);
+    const quantity = Number(value.quantity);
+    if (!Number.isFinite(unitPrice) || unitPrice < 0 ||
+        !Number.isInteger(quantity) || quantity < 1) {
+      throw new Error("A physical checkout item has invalid pricing or quantity.");
+    }
+
+    return {
+      id: String(value.id ?? value.variantId ?? crypto.randomUUID()),
+      name: String(value.title ?? "Physical product"),
+      variant: String(value.variantId ?? "Standard option"),
+      icon: "jar",
+      imageUrl: order.image,
+      unitPriceNgn: unitPrice / currencyMeta.rateFromNgn,
+      quantity,
+      maxQty: 99,
+      aliexpressProductId: String(value.id ?? value.variantId ?? ""),
+      aliexpressSkuAttr: String(value.variantId ?? ""),
+    };
+  });
+
+  sessionStorage.setItem(PHYSICAL_CHECKOUT_STORAGE_KEY, JSON.stringify(physicalItems));
+  const url = new URL("/checkout/physical", window.location.origin);
+  url.searchParams.set("currency", currency);
+  window.location.assign(url.pathname + url.search);
+}
+
 /** Keep checkout snapshots tab-local so another cart cannot replace this order. */
 export function openCartCheckout(order: CartPendingOrder) {
   if (!Number.isFinite(order.amount) || order.amount <= 0) {
     throw new Error("This order has an invalid amount. Please reselect the product.");
+  }
+  if (order.type === "shop") {
+    openPhysicalCheckout(order);
+    return;
   }
   const id = crypto.randomUUID();
   sessionStorage.setItem(`pexly_cart_order_${id}`, JSON.stringify(order));
