@@ -204,10 +204,7 @@ export default function PhysicalCheckout({
     .map((rate, index) => ({
       id: `live-${index}`,
       label: rate.logisticAftName || rate.logisticName,
-      estimate: formatArrivalRange(
-        rate.minDeliveryTime ?? 7,
-        rate.maxDeliveryTime ?? rate.minDeliveryTime ?? 20,
-      ),
+      estimate: 'Live shipping quote',
       minBusinessDays: rate.minDeliveryTime ?? 7,
       maxBusinessDays: rate.maxDeliveryTime ?? rate.minDeliveryTime ?? 20,
       costNgn: (rate.logisticPrice ?? 0) / CURRENCY_META.USD.rateFromNgn,
@@ -656,9 +653,9 @@ export default function PhysicalCheckout({
       >
         {/* Clean single-row checkout header with visual stepper */}
         <header className="no-print mb-5 flex items-center justify-between gap-4 border-b border-[var(--color-hairline)] pb-4">
-          <div className="flex shrink-0 items-center">
+          <a href="/" className="flex shrink-0 items-center" aria-label="Pexly home">
             <PlexyBrandMark className="h-auto w-[108px]" />
-          </div>
+          </a>
 
           <nav
             className="hidden items-center gap-2 md:flex"
